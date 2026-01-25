@@ -1,0 +1,109 @@
+import { streamContent } from '../gemini';
+import { DetectiveResult } from './detective';
+
+export interface RenamerResult {
+  thinking: string;
+  renames: {
+    original: string;
+    suggested: string;
+    reason: string;
+    confidence: number;
+  }[];
+  renamedCode: string;
+}
+
+const RENAMER_PROMPT = `You are the RENAMER AGENT - an expert in understanding code semantics and suggesting meaningful names.
+
+The DETECTIVE AGENT found these patterns:
+{PATTERNS}
+
+Your task: Analyze variable/function behavior and suggest SEMANTIC names.
+
+IMPORTANT: Think out loud. Explain WHY you chose each name based on usage.
+
+Naming guidelines:
+- Functions: use verbs (getData, processInput, validateUser)
+- Variables: use nouns describing content (userList, configOptions, totalCount)
+- Booleans: use is/has/can prefixes (isValid, hasPermission, canEdit)
+- Constants: use UPPER_SNAKE_CASE for true constants
+- Classes: use PascalCase nouns (UserManager, EventEmitter)
+
+Format your response EXACTLY like this:
+
+<thinking>
+[For each obfuscated name, analyze how it's used in the code, what data it holds or what action it performs, then decide on an appropriate semantic name]
+</thinking>
+
+<result>
+{
+  "renames": [
+    {
+      "original": "_0x3f2a",
+      "suggested": "decodeString",
+      "reason": "This function takes an index and returns a string from the lookup array",
+      "confidence": 90
+    }
+  ],
+  "renamedCode": "// The full code with all variables renamed..."
+}
+</result>
+
+Rename identifiers in this code:
+\`\`\`javascript
+{CODE}
+\`\`\``;
+
+export async function* renameIdentifiers(
+  code: string,
+  detectiveResult: DetectiveResult
+): AsyncGenerator<{ type: 'thinking' | 'result', content: string }, RenamerResult, unknown> {
+  const patternsStr = JSON.stringify(detectiveResult.patterns, null, 2);
+  const prompt = RENAMER_PROMPT
+    .replace('{PATTERNS}', patternsStr)
+    .replace('{CODE}', code);
+
+  let fullResponse = '';
+  let thinkingContent = '';
+  let thinkingComplete = false;
+
+  for await (const chunk of streamContent(prompt)) {
+    fullResponse += chunk;
+
+    if (fullResponse.includes('<thinking>') && !thinkingComplete) {
+      const thinkingStart = fullResponse.indexOf('<thinking>') + 10;
+      const thinkingEnd = fullResponse.indexOf('</thinking>');
+
+      if (thinkingEnd > -1) {
+        thinkingContent = fullResponse.substring(thinkingStart, thinkingEnd);
+        thinkingComplete = true;
+        yield { type: 'thinking', content: thinkingContent };
+      } else {
+        const currentThinking = fullResponse.substring(thinkingStart);
+        if (currentThinking.length > thinkingContent.length) {
+          const newContent = currentThinking.substring(thinkingContent.length);
+          thinkingContent = currentThinking;
+          yield { type: 'thinking', content: newContent };
+        }
+      }
+    }
+  }
+
+  const resultMatch = fullResponse.match(/<result>\s*([\s\S]*?)\s*<\/result>/);
+  let result: RenamerResult = {
+    thinking: thinkingContent,
+    renames: [],
+    renamedCode: code
+  };
+
+  if (resultMatch) {
+    try {
+      const parsed = JSON.parse(resultMatch[1]);
+      result = { ...result, ...parsed };
+    } catch (e) {
+      console.error('Failed to parse renamer result:', e);
+    }
+  }
+
+  yield { type: 'result', content: JSON.stringify(result) };
+  return result;
+}
