@@ -3,8 +3,8 @@ import { GoogleGenerativeAI, GenerativeModel } from '@google/generative-ai';
 let genAI: GoogleGenerativeAI | null = null;
 let model: GenerativeModel | null = null;
 
-// Using Gemini 3 Flash Preview for the hackathon
-const MODEL_NAME = 'gemini-3-flash-preview';
+// Using Gemma 3 27B for better rate limits (30 RPM, 15K RPD)
+const MODEL_NAME = 'gemma-3-27b-it';
 const MAX_RETRIES = 3;
 const INITIAL_RETRY_DELAY = 2000; // 2 seconds
 

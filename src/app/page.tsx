@@ -1,90 +1,128 @@
 'use client';
 
-import { useState, useCallback } from 'react';
-import CodeEditor from '@/components/CodeEditor';
-import DiffViewer from '@/components/DiffViewer';
-import ControlPanel from '@/components/ControlPanel';
-import AnalysisPanel from '@/components/AnalysisPanel';
-import ProgressStepper from '@/components/ProgressStepper';
+import { useState, useCallback, useEffect } from 'react';
+import dynamic from 'next/dynamic';
 import AgentThinkingPanel, { AgentMessage } from '@/components/AgentThinkingPanel';
-import { PipelineStage, AnalysisResult, VerificationResult } from '@/types';
+import { AnalysisResult } from '@/types';
 
-type ViewMode = 'editor' | 'diff';
-type PanelMode = 'analysis' | 'agents';
+const MonacoEditor = dynamic(() => import('@monaco-editor/react'), {
+  ssr: false,
+  loading: () => (
+    <div className="flex items-center justify-center h-full bg-gray-900/50 text-gray-500">
+      <div className="flex items-center gap-2">
+        <div className="w-4 h-4 border-2 border-gray-500 border-t-transparent rounded-full animate-spin" />
+        Loading editor...
+      </div>
+    </div>
+  ),
+});
+
+type AppState = 'input' | 'processing' | 'complete';
+
+const PROCESSING_MESSAGES = [
+  "AI Agents Working",
+  "Heating up neurons",
+  "Cooking registers",
+  "Unscrambling spaghetti code",
+  "Decrypting ancient secrets",
+  "Teaching robots to read",
+  "Bribing the compiler",
+  "Asking ChatGPT for help (jk)",
+  "Reversing the irreversible",
+  "Making sense of chaos",
+  "Untangling digital knots",
+  "Consulting the code oracle",
+  "Performing binary magic",
+  "Excavating buried logic",
+  "Translating alien syntax",
+  "Caffeinating the AI",
+  "Summoning code wizards",
+  "Debugging the matrix",
+  "Whispering to variables",
+  "Negotiating with semicolons",
+  "Feeding the algorithm",
+  "Waking up lazy functions",
+  "Polishing rusty logic",
+  "Herding wild pointers",
+  "Taming recursive beasts",
+  "Assembling the Avengers",
+  "Reading the ancient scrolls",
+  "Spinning up hamster wheels",
+  "Consulting Stack Overflow",
+  "Sacrificing to the code gods",
+  "Downloading more RAM",
+  "Turning it off and on again",
+  "Blaming the previous dev",
+  "Finding Waldo in the code",
+  "Reverse engineering chaos",
+  "Decoding the Da Vinci Code",
+  "Asking nicely",
+  "Thinking really hard",
+  "Pretending to understand",
+  "Making coffee for the CPU",
+];
 
 export default function Home() {
-  // State
+  const [appState, setAppState] = useState<AppState>('input');
   const [inputCode, setInputCode] = useState('');
-  const [formattedCode, setFormattedCode] = useState('');
-  const [refactoredCode, setRefactoredCode] = useState('');
-  const [analysis, setAnalysis] = useState<AnalysisResult | null>(null);
-  const [verification, setVerification] = useState<VerificationResult | null>(null);
-  const [stage, setStage] = useState<PipelineStage>('idle');
-  const [thinking, setThinking] = useState('');
-  const [error, setError] = useState('');
-  const [viewMode, setViewMode] = useState<ViewMode>('editor');
-  const [panelMode, setPanelMode] = useState<PanelMode>('agents');
-
-  // Multi-agent state
+  const [deobfuscatedCode, setDeobfuscatedCode] = useState('');
   const [agentMessages, setAgentMessages] = useState<AgentMessage[]>([]);
   const [currentAgent, setCurrentAgent] = useState<string | null>(null);
-  const [useMultiAgent, setUseMultiAgent] = useState(true);
+  const [error, setError] = useState('');
+  const [showAnalysis, setShowAnalysis] = useState(false);
+  const [analysis, setAnalysis] = useState<AnalysisResult | null>(null);
+  const [processingMessage, setProcessingMessage] = useState(PROCESSING_MESSAGES[0]);
+  const [dots, setDots] = useState('');
 
-  // Reset results
-  const resetResults = useCallback(() => {
-    setFormattedCode('');
-    setRefactoredCode('');
-    setAnalysis(null);
-    setVerification(null);
-    setThinking('');
-    setError('');
-    setStage('idle');
-    setViewMode('editor');
+  // Animate processing message and dots
+  useEffect(() => {
+    if (appState !== 'processing') return;
+
+    // Dots animation - cycles every 500ms
+    const dotsInterval = setInterval(() => {
+      setDots(prev => prev.length >= 3 ? '' : prev + '.');
+    }, 500);
+
+    // Message rotation - random message every 7-10 seconds
+    const getRandomMessage = () => {
+      const randomIndex = Math.floor(Math.random() * PROCESSING_MESSAGES.length);
+      return PROCESSING_MESSAGES[randomIndex];
+    };
+
+    const scheduleNextMessage = () => {
+      const delay = 7000 + Math.random() * 3000; // 7-10 seconds
+      return setTimeout(() => {
+        setProcessingMessage(getRandomMessage());
+        messageTimeoutRef = scheduleNextMessage();
+      }, delay);
+    };
+
+    let messageTimeoutRef = scheduleNextMessage();
+
+    return () => {
+      clearInterval(dotsInterval);
+      clearTimeout(messageTimeoutRef);
+    };
+  }, [appState]);
+
+  const resetAll = useCallback(() => {
+    setAppState('input');
+    setInputCode('');
+    setDeobfuscatedCode('');
     setAgentMessages([]);
     setCurrentAgent(null);
+    setError('');
+    setShowAnalysis(false);
+    setAnalysis(null);
   }, []);
 
-  // Load sample code
-  const handleLoadSample = useCallback(async () => {
-    try {
-      const response = await fetch('/samples/obfuscated/level3-shopping.js');
-      const code = await response.text();
-      setInputCode(code);
-      resetResults();
-    } catch (err) {
-      console.error('Failed to load sample:', err);
-    }
-  }, [resetResults]);
-
-  // Full reset
-  const handleReset = useCallback(() => {
-    setInputCode('');
-    resetResults();
-  }, [resetResults]);
-
-  // Export refactored code
-  const handleExport = useCallback(() => {
-    if (!refactoredCode) return;
-
-    const blob = new Blob([refactoredCode], { type: 'text/javascript' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'deobfuscated-code.js';
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-  }, [refactoredCode]);
-
-  // Multi-agent deobfuscation pipeline
-  const handleMultiAgentDeobfuscate = useCallback(async () => {
+  const handleDeobfuscate = useCallback(async () => {
     if (!inputCode.trim()) return;
 
     try {
-      resetResults();
-      setStage('analyzing');
-      setPanelMode('agents');
+      setAppState('processing');
+      setAgentMessages([]);
+      setError('');
 
       const response = await fetch('/api/deobfuscate', {
         method: 'POST',
@@ -116,31 +154,23 @@ export default function Home() {
               try {
                 const message: AgentMessage = JSON.parse(line.slice(6));
 
-                // Update current agent
                 if (message.type === 'start') {
                   setCurrentAgent(message.agent);
-                  // Map agent to stage
-                  if (message.agent === 'detective') setStage('analyzing');
-                  if (message.agent === 'decoder' || message.agent === 'renamer') setStage('refactoring');
-                  if (message.agent === 'simplifier' || message.agent === 'documenter') setStage('refactoring');
                 }
 
                 if (message.type === 'complete' && message.agent !== 'pipeline') {
                   setCurrentAgent(null);
                 }
 
-                // Add message to stream
                 setAgentMessages((prev) => [...prev, message]);
 
-                // Handle pipeline completion
                 if (message.agent === 'pipeline' && message.type === 'complete') {
                   const result = JSON.parse(message.content);
-                  setFormattedCode(result.formattedCode);
-                  setRefactoredCode(result.finalCode);
-                  setStage('complete');
-                  setViewMode('diff');
+                  // Use finalCode, or fallback to formattedCode, or original code
+                  const outputCode = result.finalCode || result.formattedCode || result.originalCode || '// No output generated';
+                  console.log('Deobfuscation complete, code length:', outputCode.length);
+                  setDeobfuscatedCode(outputCode);
 
-                  // Convert detective result to analysis format
                   if (result.detectiveResult) {
                     setAnalysis({
                       summary: `Detected ${result.detectiveResult.patterns?.length || 0} obfuscation patterns. Complexity: ${result.detectiveResult.complexity || 'unknown'}`,
@@ -160,16 +190,15 @@ export default function Home() {
                       dependencies: [],
                     });
                   }
+
+                  setAppState('complete');
                 }
 
-                // Handle errors
                 if (message.type === 'error') {
                   throw new Error(message.content);
                 }
               } catch (e) {
-                if (e instanceof SyntaxError) {
-                  // Ignore JSON parse errors for incomplete chunks
-                } else {
+                if (!(e instanceof SyntaxError)) {
                   throw e;
                 }
               }
@@ -180,314 +209,343 @@ export default function Home() {
     } catch (err) {
       console.error('Pipeline error:', err);
       setError(err instanceof Error ? err.message : 'An error occurred');
-      setStage('error');
-      setCurrentAgent(null);
+      setAppState('input');
     }
-  }, [inputCode, resetResults]);
+  }, [inputCode]);
 
-  // Legacy single-agent deobfuscation
-  const handleLegacyDeobfuscate = useCallback(async () => {
-    if (!inputCode.trim()) return;
+  const handleExport = useCallback(() => {
+    if (!deobfuscatedCode) return;
+    const blob = new Blob([deobfuscatedCode], { type: 'text/javascript' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'deobfuscated-code.js';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }, [deobfuscatedCode]);
 
+  const loadSample = useCallback(async (level: string) => {
     try {
-      resetResults();
-      setPanelMode('analysis');
-
-      setStage('formatting');
-      setThinking('Formatting code with Prettier...');
-
-      await new Promise((resolve) => setTimeout(resolve, 300));
-
-      setStage('analyzing');
-      setThinking('Analyzing code structure and identifying obfuscation patterns...');
-
-      const analyzeResponse = await fetch('/api/analyze', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code: inputCode }),
-      });
-
-      if (!analyzeResponse.ok) {
-        const errorData = await analyzeResponse.json();
-        throw new Error(errorData.message || 'Analysis failed');
-      }
-
-      const analyzeData = await analyzeResponse.json();
-      setFormattedCode(analyzeData.formattedCode);
-      setAnalysis(analyzeData.analysis);
-      setThinking('Analysis complete. Starting refactoring...');
-
-      setStage('refactoring');
-      setThinking('Transforming obfuscated code into readable form...');
-
-      const refactorResponse = await fetch('/api/refactor', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          code: analyzeData.formattedCode,
-          analysis: analyzeData.analysis,
-        }),
-      });
-
-      if (!refactorResponse.ok) {
-        const errorData = await refactorResponse.json();
-        throw new Error(errorData.message || 'Refactoring failed');
-      }
-
-      const reader = refactorResponse.body?.getReader();
-      const decoder = new TextDecoder();
-      let refactored = '';
-
-      if (reader) {
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-
-          const chunk = decoder.decode(value, { stream: true });
-          const lines = chunk.split('\n\n');
-
-          for (const line of lines) {
-            if (line.startsWith('data: ')) {
-              try {
-                const data = JSON.parse(line.slice(6));
-                if (data.chunk) {
-                  refactored += data.chunk;
-                  setRefactoredCode(refactored);
-                }
-                if (data.done) break;
-                if (data.error) throw new Error(data.error);
-              } catch {
-                // Ignore JSON parse errors
-              }
-            }
-          }
-        }
-      }
-
-      setRefactoredCode(refactored);
-      setThinking('Refactoring complete. Verifying behavior preservation...');
-
-      setStage('verifying');
-
-      const verifyResponse = await fetch('/api/verify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          originalCode: analyzeData.formattedCode,
-          refactoredCode: refactored,
-        }),
-      });
-
-      if (!verifyResponse.ok) {
-        const errorData = await verifyResponse.json();
-        throw new Error(errorData.message || 'Verification failed');
-      }
-
-      const verifyData = await verifyResponse.json();
-      setVerification(verifyData.verification);
-
-      setStage('complete');
-      setThinking('');
-      setViewMode('diff');
+      const response = await fetch(`/samples/obfuscated/${level}.js`);
+      const code = await response.text();
+      setInputCode(code);
     } catch (err) {
-      console.error('Pipeline error:', err);
-      setError(err instanceof Error ? err.message : 'An error occurred');
-      setStage('error');
-      setThinking('');
+      console.error('Failed to load sample:', err);
     }
-  }, [inputCode, resetResults]);
-
-  const handleDeobfuscate = useMultiAgent ? handleMultiAgentDeobfuscate : handleLegacyDeobfuscate;
+  }, []);
 
   return (
-    <main className="min-h-screen flex flex-col">
-      {/* Header */}
-      <header className="border-b border-gray-800 bg-gray-900/50 backdrop-blur-sm sticky top-0 z-50">
-        <div className="container mx-auto px-4 py-4 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <span className="text-2xl">🏛️</span>
-            <div>
-              <h1 className="text-xl font-bold gradient-text">CodeArchaeologist</h1>
-              <p className="text-xs text-gray-500">AI-Powered JavaScript Deobfuscator</p>
+    <div className="min-h-screen bg-[#0a0a0f] text-white">
+      {/* Gradient Background */}
+      <div className="fixed inset-0 bg-gradient-to-br from-blue-900/20 via-purple-900/10 to-pink-900/20 pointer-events-none" />
+      <div className="fixed inset-0 bg-[url('data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iNDAiIGhlaWdodD0iNDAiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+PGRlZnM+PHBhdHRlcm4gaWQ9ImdyaWQiIHdpZHRoPSI0MCIgaGVpZ2h0PSI0MCIgcGF0dGVyblVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+PHBhdGggZD0iTSAwIDEwIEwgNDAgMTAgTSAxMCAwIEwgMTAgNDAgTSAwIDIwIEwgNDAgMjAgTSAyMCAwIEwgMjAgNDAgTSAwIDMwIEwgNDAgMzAgTSAzMCAwIEwgMzAgNDAiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzIwMjAzMCIgc3Ryb2tlLXdpZHRoPSIxIi8+PC9wYXR0ZXJuPjwvZGVmcz48cmVjdCB3aWR0aD0iMTAwJSIgaGVpZ2h0PSIxMDAlIiBmaWxsPSJ1cmwoI2dyaWQpIi8+PC9zdmc+')] opacity-30 pointer-events-none" />
+
+      <div className="relative z-10 min-h-screen flex flex-col">
+        {/* Header */}
+        <header className="border-b border-white/10 backdrop-blur-xl bg-black/20">
+          <div className="max-w-7xl mx-auto px-6 py-5 flex items-center justify-between">
+            <div className="flex items-center gap-4">
+              <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-blue-500 to-purple-600 flex items-center justify-center text-2xl shadow-lg shadow-purple-500/25">
+                🏛️
+              </div>
+              <div>
+                <h1 className="text-2xl font-bold bg-gradient-to-r from-blue-400 via-purple-400 to-pink-400 bg-clip-text text-transparent">
+                  CodeArchaeologist
+                </h1>
+                <p className="text-sm text-gray-400">Multi-Agent JavaScript Deobfuscator</p>
+              </div>
+            </div>
+            <div className="flex items-center gap-3">
+              <div className="px-4 py-2 rounded-full bg-gradient-to-r from-blue-500/10 to-purple-500/10 border border-white/10">
+                <span className="text-sm text-gray-300">Powered by </span>
+                <span className="text-sm font-semibold bg-gradient-to-r from-blue-400 to-purple-400 bg-clip-text text-transparent">Gemma 3</span>
+              </div>
             </div>
           </div>
-          <div className="flex items-center gap-4">
-            {/* Multi-agent toggle */}
-            <label className="flex items-center gap-2 cursor-pointer">
-              <span className="text-xs text-gray-400">Multi-Agent</span>
-              <div className="relative">
-                <input
-                  type="checkbox"
-                  checked={useMultiAgent}
-                  onChange={(e) => setUseMultiAgent(e.target.checked)}
-                  className="sr-only peer"
-                />
-                <div className="w-9 h-5 bg-gray-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-blue-600"></div>
-              </div>
-            </label>
-            <span className="text-xs text-gray-500 flex items-center gap-1">
-              Powered by <span className="text-blue-400">Gemini 3</span>
-            </span>
-          </div>
-        </div>
-      </header>
+        </header>
 
-      {/* Progress Stepper */}
-      <ProgressStepper currentStage={stage} />
+        {/* Main Content */}
+        <main className="flex-1 flex flex-col">
+          {/* INPUT STATE */}
+          {appState === 'input' && (
+            <div className="flex-1 flex flex-col items-center justify-center p-6">
+              <div className="w-full max-w-5xl">
+                {/* Hero Text */}
+                <div className="text-center mb-8">
+                  <h2 className="text-4xl font-bold mb-3 bg-gradient-to-r from-white via-gray-200 to-gray-400 bg-clip-text text-transparent">
+                    Decode the Unreadable
+                  </h2>
+                  <p className="text-gray-400 text-lg">
+                    Paste obfuscated JavaScript and watch our AI agents reverse-engineer it
+                  </p>
+                </div>
 
-      {/* Error Display */}
-      {error && (
-        <div className="container mx-auto px-4 py-2">
-          <div className="bg-red-900/30 border border-red-700/50 text-red-300 px-4 py-3 rounded-lg text-sm">
-            <strong>Error:</strong> {error}
-          </div>
-        </div>
-      )}
-
-      {/* Control Panel */}
-      <div className="container mx-auto px-4 py-4">
-        <ControlPanel
-          onDeobfuscate={handleDeobfuscate}
-          onReset={handleReset}
-          onExport={handleExport}
-          onLoadSample={handleLoadSample}
-          stage={stage}
-          hasCode={inputCode.trim().length > 0}
-          hasResult={refactoredCode.length > 0}
-        />
-      </div>
-
-      {/* View Mode Toggle */}
-      <div className="container mx-auto px-4 pb-2">
-        <div className="flex gap-2">
-          <button
-            onClick={() => setViewMode('editor')}
-            className={`px-4 py-2 text-sm rounded-lg transition-all ${
-              viewMode === 'editor'
-                ? 'bg-blue-600 text-white'
-                : 'bg-gray-800 text-gray-400 hover:text-white'
-            }`}
-          >
-            Editor View
-          </button>
-          <button
-            onClick={() => setViewMode('diff')}
-            disabled={!refactoredCode}
-            className={`px-4 py-2 text-sm rounded-lg transition-all ${
-              viewMode === 'diff'
-                ? 'bg-blue-600 text-white'
-                : 'bg-gray-800 text-gray-400 hover:text-white disabled:opacity-50'
-            }`}
-          >
-            Diff View
-          </button>
-
-          <div className="flex-1" />
-
-          {/* Panel Mode Toggle */}
-          <button
-            onClick={() => setPanelMode('agents')}
-            className={`px-4 py-2 text-sm rounded-lg transition-all ${
-              panelMode === 'agents'
-                ? 'bg-purple-600 text-white'
-                : 'bg-gray-800 text-gray-400 hover:text-white'
-            }`}
-          >
-            🤖 Agent Thinking
-          </button>
-          <button
-            onClick={() => setPanelMode('analysis')}
-            className={`px-4 py-2 text-sm rounded-lg transition-all ${
-              panelMode === 'analysis'
-                ? 'bg-purple-600 text-white'
-                : 'bg-gray-800 text-gray-400 hover:text-white'
-            }`}
-          >
-            📊 Analysis
-          </button>
-        </div>
-      </div>
-
-      {/* Main Content */}
-      <div className="flex-1 container mx-auto px-4 pb-6">
-        <div className="h-[calc(100vh-320px)] grid grid-cols-1 lg:grid-cols-3 gap-4">
-          {/* Editor / Diff Area */}
-          <div className="lg:col-span-2 flex flex-col gap-4">
-            {viewMode === 'editor' ? (
-              <div className="flex-1 grid grid-cols-1 md:grid-cols-2 gap-4">
-                {/* Input Editor */}
-                <div className="flex flex-col">
-                  <div className="text-xs font-medium text-gray-400 mb-2 px-1">
-                    Input (Obfuscated Code)
+                {/* Error Display */}
+                {error && (
+                  <div className="mb-6 p-4 rounded-xl bg-red-500/10 border border-red-500/30 text-red-300">
+                    <div className="flex items-center gap-2">
+                      <span className="text-red-400">⚠️</span>
+                      <span>{error}</span>
+                    </div>
                   </div>
-                  <div className="flex-1">
-                    <CodeEditor
-                      value={inputCode}
-                      onChange={setInputCode}
-                      placeholder="// Paste your obfuscated JavaScript code here..."
+                )}
+
+                {/* Code Input */}
+                <div className="relative group">
+                  <div className="absolute -inset-1 bg-gradient-to-r from-blue-500 via-purple-500 to-pink-500 rounded-2xl blur-lg opacity-25 group-hover:opacity-40 transition-opacity" />
+                  <div className="relative rounded-2xl overflow-hidden border border-white/10 bg-gray-900/80 backdrop-blur-xl">
+                    <div className="h-[400px]">
+                      <MonacoEditor
+                        height="100%"
+                        language="javascript"
+                        value={inputCode}
+                        onChange={(v) => setInputCode(v || '')}
+                        theme="vs-dark"
+                        options={{
+                          minimap: { enabled: false },
+                          fontSize: 14,
+                          lineNumbers: 'on',
+                          scrollBeyondLastLine: false,
+                          wordWrap: 'on',
+                          padding: { top: 20 },
+                          placeholder: '// Paste your obfuscated JavaScript code here...'
+                        }}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Action Buttons */}
+                <div className="mt-6 flex flex-col sm:flex-row items-center justify-center gap-4">
+                  <button
+                    onClick={handleDeobfuscate}
+                    disabled={!inputCode.trim()}
+                    className="group relative px-8 py-4 rounded-xl font-semibold text-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    <div className="absolute inset-0 bg-gradient-to-r from-blue-500 via-purple-500 to-pink-500 rounded-xl" />
+                    <div className="absolute inset-0 bg-gradient-to-r from-blue-500 via-purple-500 to-pink-500 rounded-xl blur-lg opacity-50 group-hover:opacity-75 transition-opacity" />
+                    <span className="relative flex items-center gap-2 text-white">
+                      <span>🔓</span>
+                      <span>Deobfuscate Code</span>
+                    </span>
+                  </button>
+                </div>
+
+                {/* Sample Loader */}
+                <div className="mt-8 text-center">
+                  <p className="text-gray-500 text-sm mb-3">Or try a sample:</p>
+                  <div className="flex flex-wrap justify-center gap-2">
+                    {[
+                      { id: 'level1-greeting', label: 'Level 1 - Easy' },
+                      { id: 'level2-validator', label: 'Level 2 - Medium' },
+                      { id: 'level3-shopping', label: 'Level 3 - Hard' },
+                      { id: 'level4-crypto', label: 'Level 4 - Expert' },
+                      { id: 'level5-eventbus', label: 'Level 5 - Extreme' },
+                    ].map((sample) => (
+                      <button
+                        key={sample.id}
+                        onClick={() => loadSample(sample.id)}
+                        className="px-4 py-2 rounded-lg text-sm bg-white/5 hover:bg-white/10 border border-white/10 hover:border-white/20 text-gray-300 hover:text-white transition-all"
+                      >
+                        {sample.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* PROCESSING STATE */}
+          {appState === 'processing' && (
+            <div className="flex-1 flex flex-col p-6">
+              <div className="max-w-5xl mx-auto w-full flex-1 flex flex-col">
+                {/* Processing Header */}
+                <div className="text-center mb-6">
+                  <div className="inline-flex items-center gap-3 px-6 py-3 rounded-full bg-purple-500/10 border border-purple-500/30">
+                    <div className="w-3 h-3 rounded-full bg-purple-400 animate-pulse" />
+                    <span className="text-purple-300 font-medium min-w-[200px]">
+                      {processingMessage}<span className="inline-block w-6 text-left">{dots}</span>
+                    </span>
+                  </div>
+                </div>
+
+                {/* Agent Thinking Panel */}
+                <div className="flex-1 relative group">
+                  <div className="absolute -inset-1 bg-gradient-to-r from-purple-500 to-pink-500 rounded-2xl blur-lg opacity-20" />
+                  <div className="relative h-full rounded-2xl overflow-hidden border border-white/10 bg-gray-900/80 backdrop-blur-xl">
+                    <AgentThinkingPanel
+                      messages={agentMessages}
+                      currentAgent={currentAgent}
                     />
                   </div>
                 </div>
 
-                {/* Output Editor */}
-                <div className="flex flex-col">
-                  <div className="text-xs font-medium text-gray-400 mb-2 px-1">
-                    Output (Deobfuscated Code)
-                  </div>
-                  <div className="flex-1">
-                    <CodeEditor
-                      value={refactoredCode}
-                      readOnly
-                      placeholder="// Deobfuscated code will appear here..."
-                    />
-                  </div>
+                {/* Cancel Button */}
+                <div className="mt-6 text-center">
+                  <button
+                    onClick={resetAll}
+                    className="px-6 py-2 rounded-lg text-gray-400 hover:text-white hover:bg-white/10 transition-all"
+                  >
+                    Cancel
+                  </button>
                 </div>
               </div>
-            ) : (
-              <div className="flex-1">
-                <div className="text-xs font-medium text-gray-400 mb-2 px-1">
-                  Side-by-Side Comparison
-                </div>
-                <div className="h-[calc(100%-24px)]">
-                  <DiffViewer
-                    originalCode={formattedCode || inputCode}
-                    refactoredCode={refactoredCode}
-                  />
-                </div>
-              </div>
-            )}
-          </div>
+            </div>
+          )}
 
-          {/* Right Panel - Agent Thinking or Analysis */}
-          <div className="flex flex-col">
-            <div className="text-xs font-medium text-gray-400 mb-2 px-1">
-              {panelMode === 'agents' ? '🤖 Multi-Agent Thinking' : '📊 Analysis & Insights'}
+          {/* COMPLETE STATE */}
+          {appState === 'complete' && (
+            <div className="flex-1 flex flex-col p-6 overflow-hidden">
+              <div className="max-w-6xl mx-auto w-full flex-1 flex flex-col overflow-hidden">
+                {/* Success Header */}
+                <div className="text-center mb-4 flex-shrink-0">
+                  <div className="inline-flex items-center gap-3 px-6 py-3 rounded-full bg-green-500/10 border border-green-500/30">
+                    <span className="text-green-400 text-xl">✓</span>
+                    <span className="text-green-300 font-medium">Deobfuscation Complete</span>
+                  </div>
+                </div>
+
+                {/* Result Display */}
+                <div className="flex-1 relative group overflow-hidden" style={{ minHeight: '400px' }}>
+                  <div className="absolute -inset-1 bg-gradient-to-r from-green-500 to-blue-500 rounded-2xl blur-lg opacity-20" />
+                  <div className="relative h-full rounded-2xl overflow-hidden border border-white/10 bg-gray-900/80 backdrop-blur-xl flex flex-col">
+                    <div className="px-4 py-3 border-b border-white/10 flex items-center justify-between bg-black/20 flex-shrink-0">
+                      <span className="text-sm font-medium text-gray-300">Deobfuscated Code</span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          onClick={() => setShowAnalysis(!showAnalysis)}
+                          className={`px-4 py-1.5 rounded-lg text-sm transition-all ${
+                            showAnalysis
+                              ? 'bg-purple-500/20 text-purple-300 border border-purple-500/30'
+                              : 'bg-white/5 text-gray-400 hover:text-white border border-white/10'
+                          }`}
+                        >
+                          📊 Analysis
+                        </button>
+                        <button
+                          onClick={handleExport}
+                          className="px-4 py-1.5 rounded-lg text-sm bg-white/5 text-gray-400 hover:text-white border border-white/10 hover:border-white/20 transition-all"
+                        >
+                          💾 Export
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex-1 flex overflow-hidden">
+                      {/* Code Editor */}
+                      <div className={`${showAnalysis ? 'w-2/3' : 'w-full'} transition-all overflow-hidden`}>
+                        <MonacoEditor
+                          height="calc(100vh - 280px)"
+                          language="javascript"
+                          value={deobfuscatedCode}
+                          theme="vs-dark"
+                          options={{
+                            readOnly: true,
+                            minimap: { enabled: false },
+                            fontSize: 14,
+                            lineNumbers: 'on',
+                            scrollBeyondLastLine: false,
+                            wordWrap: 'on',
+                            padding: { top: 16 },
+                          }}
+                        />
+                      </div>
+
+                      {/* Analysis Panel */}
+                      {showAnalysis && analysis && (
+                        <div className="w-1/3 border-l border-white/10 p-4 overflow-y-auto bg-black/20" style={{ maxHeight: 'calc(100vh - 280px)' }}>
+                          <h3 className="text-sm font-semibold text-purple-400 mb-3 flex items-center gap-2">
+                            <span>📊</span> Analysis Report
+                          </h3>
+
+                          <div className="space-y-4">
+                            <div>
+                              <h4 className="text-xs font-medium text-gray-400 mb-1">Summary</h4>
+                              <p className="text-sm text-gray-300">{analysis.summary}</p>
+                            </div>
+
+                            <div>
+                              <h4 className="text-xs font-medium text-gray-400 mb-2">Detected Patterns</h4>
+                              <div className="space-y-1">
+                                {[
+                                  { key: 'variableMangling', label: 'Variable Mangling' },
+                                  { key: 'stringEncoding', label: 'String Encoding' },
+                                  { key: 'controlFlowFlattening', label: 'Control Flow Flattening' },
+                                  { key: 'deadCodeInjection', label: 'Dead Code Injection' },
+                                ].map((pattern) => (
+                                  <div
+                                    key={pattern.key}
+                                    className={`px-3 py-1.5 rounded-lg text-xs flex items-center gap-2 ${
+                                      analysis.obfuscationPatterns[pattern.key as keyof typeof analysis.obfuscationPatterns]
+                                        ? 'bg-red-500/10 text-red-300 border border-red-500/20'
+                                        : 'bg-gray-800/50 text-gray-500 border border-gray-700/50'
+                                    }`}
+                                  >
+                                    <span>{analysis.obfuscationPatterns[pattern.key as keyof typeof analysis.obfuscationPatterns] ? '✓' : '○'}</span>
+                                    <span>{pattern.label}</span>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+
+                            {analysis.obfuscationPatterns.otherPatterns.length > 0 && (
+                              <div>
+                                <h4 className="text-xs font-medium text-gray-400 mb-2">Other Patterns</h4>
+                                <div className="flex flex-wrap gap-1">
+                                  {analysis.obfuscationPatterns.otherPatterns.map((p, i) => (
+                                    <span key={i} className="px-2 py-1 rounded text-xs bg-purple-500/10 text-purple-300 border border-purple-500/20">
+                                      {p}
+                                    </span>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+
+                            {analysis.architecture.components.length > 0 && (
+                              <div>
+                                <h4 className="text-xs font-medium text-gray-400 mb-2">Deobfuscation Strategy</h4>
+                                <ol className="space-y-1">
+                                  {analysis.architecture.components.map((step, i) => (
+                                    <li key={i} className="text-xs text-gray-300 flex items-start gap-2">
+                                      <span className="text-purple-400">{i + 1}.</span>
+                                      <span>{step}</span>
+                                    </li>
+                                  ))}
+                                </ol>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Action Buttons */}
+                <div className="mt-6 flex items-center justify-center gap-4">
+                  <button
+                    onClick={resetAll}
+                    className="px-6 py-3 rounded-xl font-medium bg-white/5 hover:bg-white/10 border border-white/10 hover:border-white/20 text-gray-300 hover:text-white transition-all"
+                  >
+                    ← Deobfuscate Another
+                  </button>
+                </div>
+              </div>
             </div>
-            <div className="flex-1">
-              {panelMode === 'agents' ? (
-                <AgentThinkingPanel
-                  messages={agentMessages}
-                  currentAgent={currentAgent}
-                />
-              ) : (
-                <AnalysisPanel
-                  analysis={analysis}
-                  verification={verification}
-                  thinking={thinking}
-                  isAnalyzing={['formatting', 'analyzing', 'refactoring', 'verifying'].includes(stage)}
-                />
-              )}
-            </div>
+          )}
+        </main>
+
+        {/* Footer */}
+        <footer className="border-t border-white/5 py-4">
+          <div className="max-w-7xl mx-auto px-6 flex items-center justify-between text-sm text-gray-500">
+            <span>CodeArchaeologist</span>
+            <span>Built with Next.js & Gemini 3 API</span>
           </div>
-        </div>
+        </footer>
       </div>
-
-      {/* Footer */}
-      <footer className="border-t border-gray-800 py-4 mt-auto">
-        <div className="container mx-auto px-4 text-center text-xs text-gray-500">
-          Built with Next.js & Gemini 3 API | Multi-Agent Deobfuscation Pipeline | CodeArchaeologist
-        </div>
-      </footer>
-    </main>
+    </div>
   );
 }

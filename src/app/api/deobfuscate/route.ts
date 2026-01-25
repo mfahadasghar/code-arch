@@ -1,4 +1,6 @@
 import { NextRequest } from 'next/server';
+import { chunkCode, mergeChunks, estimateTokens } from '@/lib/chunker';
+import { deobfuscateChunk } from '@/lib/agents/combined';
 import { detectPatterns, DetectiveResult } from '@/lib/agents/detective';
 import { decodeStrings } from '@/lib/agents/decoder';
 import { renameIdentifiers } from '@/lib/agents/renamer';
@@ -6,11 +8,11 @@ import { simplifyCode } from '@/lib/agents/simplifier';
 import { documentCode } from '@/lib/agents/documenter';
 import { formatCode } from '@/lib/prettier';
 
-export const maxDuration = 60; // Allow up to 60 seconds for the multi-agent pipeline
+export const maxDuration = 300; // Allow up to 5 minutes for large files with chunking
 
 interface AgentMessage {
   agent: string;
-  type: 'start' | 'thinking' | 'result' | 'complete' | 'error';
+  type: 'start' | 'thinking' | 'result' | 'complete' | 'error' | 'chunk-progress';
   content: string;
   timestamp: number;
 }
@@ -23,6 +25,16 @@ function createMessage(agent: string, type: AgentMessage['type'], content: strin
     timestamp: Date.now()
   };
   return `data: ${JSON.stringify(message)}\n\n`;
+}
+
+// Delay between chunks to avoid rate limiting
+const CHUNK_DELAY_MS = 5000; // 5 seconds between chunks
+
+// Token threshold for switching to chunked mode
+const CHUNK_TOKEN_THRESHOLD = 8000;
+
+async function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 export async function POST(request: NextRequest) {
@@ -52,92 +64,216 @@ export async function POST(request: NextRequest) {
             controller.enqueue(encoder.encode(createMessage('formatter', 'complete', 'Using original code (formatting skipped)')));
           }
 
-          // Agent 1: Detective
-          controller.enqueue(encoder.encode(createMessage('detective', 'start', 'Analyzing obfuscation patterns...')));
+          // Check if chunking is needed based on token count
+          const tokens = estimateTokens(formattedCode);
+          const needsChunking = tokens > CHUNK_TOKEN_THRESHOLD;
 
-          let detectiveResult: DetectiveResult | null = null;
-          for await (const chunk of detectPatterns(formattedCode)) {
-            if (chunk.type === 'thinking') {
-              controller.enqueue(encoder.encode(createMessage('detective', 'thinking', chunk.content)));
-            } else if (chunk.type === 'result') {
-              detectiveResult = JSON.parse(chunk.content);
-              controller.enqueue(encoder.encode(createMessage('detective', 'result', chunk.content)));
+          if (needsChunking) {
+            // ============================================
+            // CHUNKED MODE - For large files
+            // ============================================
+            const chunks = chunkCode(formattedCode);
+
+            controller.enqueue(encoder.encode(createMessage('detective', 'start',
+              `Large file detected (~${tokens} tokens). Splitting into ${chunks.length} chunks...`
+            )));
+
+            // Send chunk info to UI
+            controller.enqueue(encoder.encode(createMessage('pipeline', 'chunk-progress', JSON.stringify({
+              totalChunks: chunks.length,
+              currentChunk: 0,
+              estimatedTokens: tokens
+            }))));
+
+            const deobfuscatedChunks: { id: number; code: string }[] = [];
+            const allPatterns: { name: string; confidence: number; description: string }[] = [];
+            let overallComplexity: 'low' | 'medium' | 'high' | 'extreme' = 'low';
+            const complexityOrder = ['low', 'medium', 'high', 'extreme'];
+
+            // Process each chunk
+            for (let i = 0; i < chunks.length; i++) {
+              const chunk = chunks[i];
+
+              controller.enqueue(encoder.encode(createMessage('pipeline', 'chunk-progress', JSON.stringify({
+                totalChunks: chunks.length,
+                currentChunk: i + 1,
+                chunkLines: `${chunk.startLine}-${chunk.endLine}`
+              }))));
+
+              controller.enqueue(encoder.encode(createMessage('decoder', 'start',
+                `Processing chunk ${i + 1}/${chunks.length} (lines ${chunk.startLine}-${chunk.endLine})...`
+              )));
+
+              // Process chunk with combined agent
+              let chunkResult = null;
+              for await (const output of deobfuscateChunk(chunk.code, i, chunks.length)) {
+                if (output.type === 'thinking') {
+                  controller.enqueue(encoder.encode(createMessage('decoder', 'thinking', output.content)));
+                } else if (output.type === 'result') {
+                  chunkResult = JSON.parse(output.content);
+                }
+              }
+
+              if (chunkResult) {
+                deobfuscatedChunks.push({
+                  id: chunk.id,
+                  code: chunkResult.deobfuscatedCode || chunk.code
+                });
+
+                // Collect patterns
+                if (chunkResult.patterns) {
+                  allPatterns.push(...chunkResult.patterns);
+                }
+
+                // Track highest complexity
+                if (chunkResult.complexity) {
+                  const currentIdx = complexityOrder.indexOf(overallComplexity);
+                  const newIdx = complexityOrder.indexOf(chunkResult.complexity);
+                  if (newIdx > currentIdx) {
+                    overallComplexity = chunkResult.complexity;
+                  }
+                }
+              }
+
+              controller.enqueue(encoder.encode(createMessage('decoder', 'complete',
+                `Chunk ${i + 1}/${chunks.length} complete`
+              )));
+
+              // Delay between chunks to avoid rate limiting
+              if (i < chunks.length - 1) {
+                controller.enqueue(encoder.encode(createMessage('renamer', 'start',
+                  `Waiting ${CHUNK_DELAY_MS / 1000}s before next chunk (rate limit)...`
+                )));
+                await delay(CHUNK_DELAY_MS);
+                controller.enqueue(encoder.encode(createMessage('renamer', 'complete', 'Ready for next chunk')));
+              }
             }
-          }
-          controller.enqueue(encoder.encode(createMessage('detective', 'complete', 'Pattern analysis complete')));
 
-          if (!detectiveResult) {
-            throw new Error('Detective agent failed to produce results');
-          }
+            controller.enqueue(encoder.encode(createMessage('detective', 'complete', 'All chunks analyzed')));
+            controller.enqueue(encoder.encode(createMessage('simplifier', 'start', 'Merging chunks...')));
+            controller.enqueue(encoder.encode(createMessage('simplifier', 'complete', `Merged ${chunks.length} chunks`)));
+            controller.enqueue(encoder.encode(createMessage('documenter', 'start', 'Finalizing output...')));
+            controller.enqueue(encoder.encode(createMessage('documenter', 'complete', 'All chunks processed')));
 
-          // Agent 2: Decoder
-          controller.enqueue(encoder.encode(createMessage('decoder', 'start', 'Decoding obfuscated strings...')));
+            // Merge all chunks
+            const finalCode = mergeChunks(deobfuscatedChunks);
 
-          let decodedCode = formattedCode;
-          for await (const chunk of decodeStrings(formattedCode, detectiveResult)) {
-            if (chunk.type === 'thinking') {
-              controller.enqueue(encoder.encode(createMessage('decoder', 'thinking', chunk.content)));
-            } else if (chunk.type === 'result') {
-              const result = JSON.parse(chunk.content);
-              decodedCode = result.decodedCode || decodedCode;
-              controller.enqueue(encoder.encode(createMessage('decoder', 'result', chunk.content)));
+            // Deduplicate patterns
+            const uniquePatterns = Array.from(
+              new Map(allPatterns.map(p => [p.name, p])).values()
+            );
+
+            // Final result
+            const detectiveResult = {
+              patterns: uniquePatterns,
+              complexity: overallComplexity,
+              strategy: [`Processed ${chunks.length} chunks`, 'Merged results', 'Applied transformations']
+            };
+
+            controller.enqueue(encoder.encode(createMessage('pipeline', 'complete', JSON.stringify({
+              success: true,
+              originalCode: code,
+              formattedCode,
+              finalCode,
+              detectiveResult,
+              chunked: true,
+              totalChunks: chunks.length
+            }))));
+
+          } else {
+            // ============================================
+            // NORMAL MODE - Original multi-agent pipeline
+            // ============================================
+
+            // Agent 1: Detective
+            controller.enqueue(encoder.encode(createMessage('detective', 'start', 'Analyzing obfuscation patterns...')));
+
+            let detectiveResult: DetectiveResult | null = null;
+            for await (const chunk of detectPatterns(formattedCode)) {
+              if (chunk.type === 'thinking') {
+                controller.enqueue(encoder.encode(createMessage('detective', 'thinking', chunk.content)));
+              } else if (chunk.type === 'result') {
+                detectiveResult = JSON.parse(chunk.content);
+                controller.enqueue(encoder.encode(createMessage('detective', 'result', chunk.content)));
+              }
             }
-          }
-          controller.enqueue(encoder.encode(createMessage('decoder', 'complete', 'String decoding complete')));
+            controller.enqueue(encoder.encode(createMessage('detective', 'complete', 'Pattern analysis complete')));
 
-          // Agent 3: Renamer
-          controller.enqueue(encoder.encode(createMessage('renamer', 'start', 'Analyzing semantics and renaming identifiers...')));
-
-          let renamedCode = decodedCode;
-          for await (const chunk of renameIdentifiers(decodedCode, detectiveResult)) {
-            if (chunk.type === 'thinking') {
-              controller.enqueue(encoder.encode(createMessage('renamer', 'thinking', chunk.content)));
-            } else if (chunk.type === 'result') {
-              const result = JSON.parse(chunk.content);
-              renamedCode = result.renamedCode || renamedCode;
-              controller.enqueue(encoder.encode(createMessage('renamer', 'result', chunk.content)));
+            if (!detectiveResult) {
+              throw new Error('Detective agent failed to produce results');
             }
-          }
-          controller.enqueue(encoder.encode(createMessage('renamer', 'complete', 'Identifier renaming complete')));
 
-          // Agent 4: Simplifier
-          controller.enqueue(encoder.encode(createMessage('simplifier', 'start', 'Simplifying control flow...')));
+            // Agent 2: Decoder
+            controller.enqueue(encoder.encode(createMessage('decoder', 'start', 'Decoding obfuscated strings...')));
 
-          let simplifiedCode = renamedCode;
-          for await (const chunk of simplifyCode(renamedCode, detectiveResult)) {
-            if (chunk.type === 'thinking') {
-              controller.enqueue(encoder.encode(createMessage('simplifier', 'thinking', chunk.content)));
-            } else if (chunk.type === 'result') {
-              const result = JSON.parse(chunk.content);
-              simplifiedCode = result.simplifiedCode || simplifiedCode;
-              controller.enqueue(encoder.encode(createMessage('simplifier', 'result', chunk.content)));
+            let decodedCode = formattedCode;
+            for await (const chunk of decodeStrings(formattedCode, detectiveResult)) {
+              if (chunk.type === 'thinking') {
+                controller.enqueue(encoder.encode(createMessage('decoder', 'thinking', chunk.content)));
+              } else if (chunk.type === 'result') {
+                const result = JSON.parse(chunk.content);
+                decodedCode = result.decodedCode || decodedCode;
+                controller.enqueue(encoder.encode(createMessage('decoder', 'result', chunk.content)));
+              }
             }
-          }
-          controller.enqueue(encoder.encode(createMessage('simplifier', 'complete', 'Code simplification complete')));
+            controller.enqueue(encoder.encode(createMessage('decoder', 'complete', 'String decoding complete')));
 
-          // Agent 5: Documenter
-          controller.enqueue(encoder.encode(createMessage('documenter', 'start', 'Adding documentation...')));
+            // Agent 3: Renamer
+            controller.enqueue(encoder.encode(createMessage('renamer', 'start', 'Analyzing semantics and renaming identifiers...')));
 
-          let finalCode = simplifiedCode;
-          for await (const chunk of documentCode(simplifiedCode)) {
-            if (chunk.type === 'thinking') {
-              controller.enqueue(encoder.encode(createMessage('documenter', 'thinking', chunk.content)));
-            } else if (chunk.type === 'result') {
-              const result = JSON.parse(chunk.content);
-              finalCode = result.documentedCode || finalCode;
-              controller.enqueue(encoder.encode(createMessage('documenter', 'result', chunk.content)));
+            let renamedCode = decodedCode;
+            for await (const chunk of renameIdentifiers(decodedCode, detectiveResult)) {
+              if (chunk.type === 'thinking') {
+                controller.enqueue(encoder.encode(createMessage('renamer', 'thinking', chunk.content)));
+              } else if (chunk.type === 'result') {
+                const result = JSON.parse(chunk.content);
+                renamedCode = result.renamedCode || renamedCode;
+                controller.enqueue(encoder.encode(createMessage('renamer', 'result', chunk.content)));
+              }
             }
-          }
-          controller.enqueue(encoder.encode(createMessage('documenter', 'complete', 'Documentation complete')));
+            controller.enqueue(encoder.encode(createMessage('renamer', 'complete', 'Identifier renaming complete')));
 
-          // Final result
-          controller.enqueue(encoder.encode(createMessage('pipeline', 'complete', JSON.stringify({
-            success: true,
-            originalCode: code,
-            formattedCode,
-            finalCode,
-            detectiveResult
-          }))));
+            // Agent 4: Simplifier
+            controller.enqueue(encoder.encode(createMessage('simplifier', 'start', 'Simplifying control flow...')));
+
+            let simplifiedCode = renamedCode;
+            for await (const chunk of simplifyCode(renamedCode, detectiveResult)) {
+              if (chunk.type === 'thinking') {
+                controller.enqueue(encoder.encode(createMessage('simplifier', 'thinking', chunk.content)));
+              } else if (chunk.type === 'result') {
+                const result = JSON.parse(chunk.content);
+                simplifiedCode = result.simplifiedCode || simplifiedCode;
+                controller.enqueue(encoder.encode(createMessage('simplifier', 'result', chunk.content)));
+              }
+            }
+            controller.enqueue(encoder.encode(createMessage('simplifier', 'complete', 'Code simplification complete')));
+
+            // Agent 5: Documenter
+            controller.enqueue(encoder.encode(createMessage('documenter', 'start', 'Adding documentation...')));
+
+            let finalCode = simplifiedCode;
+            for await (const chunk of documentCode(simplifiedCode)) {
+              if (chunk.type === 'thinking') {
+                controller.enqueue(encoder.encode(createMessage('documenter', 'thinking', chunk.content)));
+              } else if (chunk.type === 'result') {
+                const result = JSON.parse(chunk.content);
+                finalCode = result.documentedCode || finalCode;
+                controller.enqueue(encoder.encode(createMessage('documenter', 'result', chunk.content)));
+              }
+            }
+            controller.enqueue(encoder.encode(createMessage('documenter', 'complete', 'Documentation complete')));
+
+            // Final result
+            controller.enqueue(encoder.encode(createMessage('pipeline', 'complete', JSON.stringify({
+              success: true,
+              originalCode: code,
+              formattedCode,
+              finalCode,
+              detectiveResult,
+              chunked: false,
+              totalChunks: 1
+            }))));
+          }
 
           controller.close();
         } catch (error) {
