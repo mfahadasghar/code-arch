@@ -17,7 +17,7 @@ const RENAMER_PROMPT = `You are the RENAMER AGENT - an expert in understanding c
 The DETECTIVE AGENT found these patterns:
 {PATTERNS}
 
-Your task: Analyze variable/function behavior and suggest SEMANTIC names.
+Your task: Analyze variable/function behavior and rename ALL obfuscated identifiers to SEMANTIC names.
 
 IMPORTANT: Think out loud. Explain WHY you chose each name based on usage.
 
@@ -44,9 +44,15 @@ Format your response EXACTLY like this:
       "confidence": 90
     }
   ],
-  "renamedCode": "// The full code with all variables renamed..."
+  "renamedCode": "function decodeString(index) { return strings[index]; }"
 }
 </result>
+
+CRITICAL:
+- The result MUST be valid JSON
+- Escape all quotes and backslashes in "renamedCode" properly
+- "renames" must be an array (even if empty: [])
+- "renamedCode" must contain the COMPLETE code with ALL identifiers renamed
 
 Rename identifiers in this code:
 \`\`\`javascript
@@ -100,7 +106,20 @@ export async function* renameIdentifiers(
       const parsed = JSON.parse(resultMatch[1]);
       result = { ...result, ...parsed };
     } catch (e) {
-      console.error('Failed to parse renamer result:', e);
+      console.error('Failed to parse renamer result, attempting extraction:', e);
+      // Try to extract renamedCode manually
+      const codeMatch = resultMatch[1].match(/"renamedCode"\s*:\s*"([\s\S]*?)(?:"\s*\}|\"\s*,)/);
+      if (codeMatch) {
+        try {
+          result.renamedCode = JSON.parse(`"${codeMatch[1]}"`);
+        } catch {
+          // Try extracting code block from response
+          const codeBlockMatch = fullResponse.match(/```javascript\n([\s\S]*?)\n```/);
+          if (codeBlockMatch) {
+            result.renamedCode = codeBlockMatch[1];
+          }
+        }
+      }
     }
   }
 

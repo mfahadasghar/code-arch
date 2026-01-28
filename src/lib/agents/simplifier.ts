@@ -49,9 +49,15 @@ Format your response EXACTLY like this:
       "after": "'Hello'"
     }
   ],
-  "simplifiedCode": "// The full simplified code..."
+  "simplifiedCode": "function greet(name) { return 'Hello ' + name; }"
 }
 </result>
+
+CRITICAL:
+- The result MUST be valid JSON
+- Escape all quotes and backslashes in "simplifiedCode" properly
+- "simplifications" must be an array (even if empty: [])
+- "simplifiedCode" must contain the COMPLETE simplified code
 
 Simplify this code:
 \`\`\`javascript
@@ -105,7 +111,20 @@ export async function* simplifyCode(
       const parsed = JSON.parse(resultMatch[1]);
       result = { ...result, ...parsed };
     } catch (e) {
-      console.error('Failed to parse simplifier result:', e);
+      console.error('Failed to parse simplifier result, attempting extraction:', e);
+      // Try to extract simplifiedCode manually
+      const codeMatch = resultMatch[1].match(/"simplifiedCode"\s*:\s*"([\s\S]*?)(?:"\s*\}|\"\s*,)/);
+      if (codeMatch) {
+        try {
+          result.simplifiedCode = JSON.parse(`"${codeMatch[1]}"`);
+        } catch {
+          // Try extracting code block from response
+          const codeBlockMatch = fullResponse.match(/```javascript\n([\s\S]*?)\n```/);
+          if (codeBlockMatch) {
+            result.simplifiedCode = codeBlockMatch[1];
+          }
+        }
+      }
     }
   }
 

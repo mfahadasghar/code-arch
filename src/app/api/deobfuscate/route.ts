@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import { chunkCode, mergeChunks, estimateTokens } from '@/lib/chunker';
 import { deobfuscateChunk } from '@/lib/agents/combined';
+import { extractContext, CodeContext } from '@/lib/agents/context-extractor';
 import { detectPatterns, DetectiveResult } from '@/lib/agents/detective';
 import { decodeStrings } from '@/lib/agents/decoder';
 import { renameIdentifiers } from '@/lib/agents/renamer';
@@ -70,19 +71,51 @@ export async function POST(request: NextRequest) {
 
           if (needsChunking) {
             // ============================================
-            // CHUNKED MODE - For large files
+            // CONTEXT-AWARE CHUNKED MODE - For large files
             // ============================================
             const chunks = chunkCode(formattedCode);
 
-            controller.enqueue(encoder.encode(createMessage('detective', 'start',
-              `Large file detected (~${tokens} tokens). Splitting into ${chunks.length} chunks...`
-            )));
-
-            // Send chunk info to UI
+            // Send initial info to UI
             controller.enqueue(encoder.encode(createMessage('pipeline', 'chunk-progress', JSON.stringify({
               totalChunks: chunks.length,
               currentChunk: 0,
-              estimatedTokens: tokens
+              estimatedTokens: tokens,
+              phase: 'context'
+            }))));
+
+            // PHASE 1: Extract context from the entire codebase
+            controller.enqueue(encoder.encode(createMessage('detective', 'start',
+              `Large file detected (~${tokens} tokens). Analyzing full codebase structure first...`
+            )));
+
+            let codeContext: CodeContext | null = null;
+            for await (const output of extractContext(formattedCode)) {
+              if (output.type === 'thinking') {
+                controller.enqueue(encoder.encode(createMessage('detective', 'thinking', output.content)));
+              } else if (output.type === 'result') {
+                codeContext = JSON.parse(output.content);
+                // Send context summary to UI
+                controller.enqueue(encoder.encode(createMessage('detective', 'result', JSON.stringify({
+                  globals: codeContext?.globals?.length || 0,
+                  patterns: codeContext?.encodingPatterns?.length || 0,
+                  namingSuggestions: codeContext?.namingMap?.length || 0,
+                  summary: codeContext?.summary || ''
+                }))));
+              }
+            }
+            controller.enqueue(encoder.encode(createMessage('detective', 'complete',
+              `Context extracted: ${codeContext?.globals?.length || 0} globals, ${codeContext?.encodingPatterns?.length || 0} patterns, ${codeContext?.namingMap?.length || 0} naming suggestions`
+            )));
+
+            // Wait before processing chunks
+            await delay(CHUNK_DELAY_MS);
+
+            // PHASE 2: Process each chunk with context
+            controller.enqueue(encoder.encode(createMessage('pipeline', 'chunk-progress', JSON.stringify({
+              totalChunks: chunks.length,
+              currentChunk: 0,
+              estimatedTokens: tokens,
+              phase: 'processing'
             }))));
 
             const deobfuscatedChunks: { id: number; code: string }[] = [];
@@ -90,23 +123,35 @@ export async function POST(request: NextRequest) {
             let overallComplexity: 'low' | 'medium' | 'high' | 'extreme' = 'low';
             const complexityOrder = ['low', 'medium', 'high', 'extreme'];
 
-            // Process each chunk
+            // Add patterns from context
+            if (codeContext?.encodingPatterns) {
+              codeContext.encodingPatterns.forEach(p => {
+                allPatterns.push({
+                  name: p.type,
+                  confidence: 90,
+                  description: p.description
+                });
+              });
+            }
+
+            // Process each chunk with context
             for (let i = 0; i < chunks.length; i++) {
               const chunk = chunks[i];
 
               controller.enqueue(encoder.encode(createMessage('pipeline', 'chunk-progress', JSON.stringify({
                 totalChunks: chunks.length,
                 currentChunk: i + 1,
-                chunkLines: `${chunk.startLine}-${chunk.endLine}`
+                chunkLines: `${chunk.startLine}-${chunk.endLine}`,
+                phase: 'processing'
               }))));
 
               controller.enqueue(encoder.encode(createMessage('decoder', 'start',
-                `Processing chunk ${i + 1}/${chunks.length} (lines ${chunk.startLine}-${chunk.endLine})...`
+                `Processing chunk ${i + 1}/${chunks.length} (lines ${chunk.startLine}-${chunk.endLine}) with context...`
               )));
 
-              // Process chunk with combined agent
+              // Process chunk with combined agent + context
               let chunkResult = null;
-              for await (const output of deobfuscateChunk(chunk.code, i, chunks.length)) {
+              for await (const output of deobfuscateChunk(chunk.code, i, chunks.length, codeContext || undefined)) {
                 if (output.type === 'thinking') {
                   controller.enqueue(encoder.encode(createMessage('decoder', 'thinking', output.content)));
                 } else if (output.type === 'result') {
@@ -120,7 +165,7 @@ export async function POST(request: NextRequest) {
                   code: chunkResult.deobfuscatedCode || chunk.code
                 });
 
-                // Collect patterns
+                // Collect additional patterns
                 if (chunkResult.patterns) {
                   allPatterns.push(...chunkResult.patterns);
                 }
@@ -142,21 +187,20 @@ export async function POST(request: NextRequest) {
               // Delay between chunks to avoid rate limiting
               if (i < chunks.length - 1) {
                 controller.enqueue(encoder.encode(createMessage('renamer', 'start',
-                  `Waiting ${CHUNK_DELAY_MS / 1000}s before next chunk (rate limit)...`
+                  `Rate limit cooldown (${CHUNK_DELAY_MS / 1000}s)...`
                 )));
                 await delay(CHUNK_DELAY_MS);
                 controller.enqueue(encoder.encode(createMessage('renamer', 'complete', 'Ready for next chunk')));
               }
             }
 
-            controller.enqueue(encoder.encode(createMessage('detective', 'complete', 'All chunks analyzed')));
-            controller.enqueue(encoder.encode(createMessage('simplifier', 'start', 'Merging chunks...')));
-            controller.enqueue(encoder.encode(createMessage('simplifier', 'complete', `Merged ${chunks.length} chunks`)));
-            controller.enqueue(encoder.encode(createMessage('documenter', 'start', 'Finalizing output...')));
-            controller.enqueue(encoder.encode(createMessage('documenter', 'complete', 'All chunks processed')));
-
-            // Merge all chunks
+            // PHASE 3: Merge and finalize
+            controller.enqueue(encoder.encode(createMessage('simplifier', 'start', 'Merging all chunks...')));
             const finalCode = mergeChunks(deobfuscatedChunks);
+            controller.enqueue(encoder.encode(createMessage('simplifier', 'complete', `Merged ${chunks.length} chunks successfully`)));
+
+            controller.enqueue(encoder.encode(createMessage('documenter', 'start', 'Finalizing output...')));
+            controller.enqueue(encoder.encode(createMessage('documenter', 'complete', 'Processing complete')));
 
             // Deduplicate patterns
             const uniquePatterns = Array.from(
@@ -167,7 +211,13 @@ export async function POST(request: NextRequest) {
             const detectiveResult = {
               patterns: uniquePatterns,
               complexity: overallComplexity,
-              strategy: [`Processed ${chunks.length} chunks`, 'Merged results', 'Applied transformations']
+              strategy: [
+                'Extracted codebase context',
+                `Identified ${codeContext?.globals?.length || 0} global identifiers`,
+                `Found ${codeContext?.encodingPatterns?.length || 0} encoding patterns`,
+                `Processed ${chunks.length} chunks with shared context`,
+                'Applied consistent naming across chunks'
+              ]
             };
 
             controller.enqueue(encoder.encode(createMessage('pipeline', 'complete', JSON.stringify({
@@ -176,6 +226,11 @@ export async function POST(request: NextRequest) {
               formattedCode,
               finalCode,
               detectiveResult,
+              codeContext: codeContext ? {
+                summary: codeContext.summary,
+                globalsCount: codeContext.globals?.length || 0,
+                patternsCount: codeContext.encodingPatterns?.length || 0
+              } : null,
               chunked: true,
               totalChunks: chunks.length
             }))));

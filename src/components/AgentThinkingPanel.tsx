@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 
 export interface AgentMessage {
   agent: string;
@@ -91,8 +91,11 @@ interface ParsedThinking {
 function parseThinkingContent(content: string): ParsedThinking {
   const sections: ParsedThinking['sections'] = [];
 
+  // Clean thinking tags from content
+  const cleanedContent = cleanThinkingContent(content);
+
   // Try to extract structured sections from thinking
-  const lines = content.split('\n');
+  const lines = cleanedContent.split('\n');
   let currentSection: { title: string; content: string; type: 'observation' | 'analysis' | 'action' | 'finding' } | null = null;
 
   const sectionPatterns = [
@@ -131,19 +134,21 @@ function parseThinkingContent(content: string): ParsedThinking {
   }
 
   // If no sections were created, create one big section
-  if (sections.length === 0 && content.trim()) {
-    sections.push({ title: 'Thinking', content: content.trim(), type: 'analysis' });
+  if (sections.length === 0 && cleanedContent.trim()) {
+    sections.push({ title: 'Thinking', content: cleanedContent.trim(), type: 'analysis' });
   }
 
-  return { sections, raw: content };
+  return { sections, raw: cleanedContent };
 }
 
 interface ParsedResult {
-  patterns?: { name: string; confidence: number; description: string; locations: string[] }[];
+  patterns?: { name: string; confidence: number; description: string; locations?: string[] }[];
   complexity?: string;
   strategy?: string[];
-  decodedStrings?: { original: string; decoded: string }[];
-  renames?: { original: string; renamed: string; reason: string }[];
+  decodedStrings?: { original: string; decoded: string; encoding?: string }[];
+  renames?: { original: string; suggested: string; reason: string; confidence?: number }[];
+  simplifications?: { type: string; description: string; before?: string; after?: string }[];
+  documentation?: { target: string; type: string; description: string }[];
   summary?: string;
   raw: string;
 }
@@ -157,14 +162,222 @@ function parseResultContent(content: string): ParsedResult {
   }
 }
 
-function ThinkingBlock({ thinking, isActive }: { thinking: ParsedThinking; isActive: boolean }) {
-  const scrollRef = useRef<HTMLDivElement>(null);
+// Strip thinking tags and clean up content
+function cleanThinkingContent(text: string): string {
+  return text
+    // Remove all variations of thinking tags
+    .replace(/<\/?thinking[^>]*>/gi, '')  // <thinking>, </thinking>, <thinking ...>
+    .replace(/<thinking\s*/gi, '')         // <thinking (incomplete)
+    .replace(/<\/thinking\s*/gi, '')       // </thinking (incomplete)
+    .replace(/<\\thinking[^>]*/gi, '')     // <\thinking (escaped backslash)
+    .replace(/\s*<\/thinking\s*$/gi, '')   // </thinking at end
+    .replace(/^\s*thinking>\s*/gi, '')     // thinking> at start (if < was cut off)
+    .replace(/\s*\/thinking>\s*/gi, '')    // /thinking> (if < was cut off)
+    .replace(/^\s*\n/, '')                 // Remove leading empty lines
+    .trim();
+}
+
+// Simple markdown renderer for thinking content
+function renderMarkdown(text: string): React.ReactNode[] {
+  // First clean the text of any thinking tags
+  const cleanedText = cleanThinkingContent(text);
+  const elements: React.ReactNode[] = [];
+
+  // Split into lines for list handling
+  const lines = cleanedText.split('\n');
+  let currentListItems: string[] = [];
+  let listType: 'ol' | 'ul' | null = null;
+  let keyCounter = 0;
+
+  const flushList = () => {
+    if (currentListItems.length > 0 && listType) {
+      const ListTag = listType;
+      elements.push(
+        <ListTag key={`list-${keyCounter++}`} className={`${listType === 'ol' ? 'list-decimal' : 'list-disc'} ml-4 my-2 space-y-1`}>
+          {currentListItems.map((item, i) => (
+            <li key={i} className="text-gray-300">{renderInlineMarkdown(item)}</li>
+          ))}
+        </ListTag>
+      );
+      currentListItems = [];
+      listType = null;
+    }
+  };
+
+  for (const line of lines) {
+    // Check for numbered list (1. 2. etc)
+    const olMatch = line.match(/^\s*(\d+)\.\s+(.+)$/);
+    if (olMatch) {
+      if (listType !== 'ol') {
+        flushList();
+        listType = 'ol';
+      }
+      currentListItems.push(olMatch[2]);
+      continue;
+    }
+
+    // Check for bullet list (- or *)
+    const ulMatch = line.match(/^\s*[-*]\s+(.+)$/);
+    if (ulMatch) {
+      if (listType !== 'ul') {
+        flushList();
+        listType = 'ul';
+      }
+      currentListItems.push(ulMatch[1]);
+      continue;
+    }
+
+    // Not a list item - flush any pending list
+    flushList();
+
+    // Empty line
+    if (!line.trim()) {
+      elements.push(<br key={`br-${keyCounter++}`} />);
+      continue;
+    }
+
+    // Regular paragraph
+    elements.push(
+      <span key={`p-${keyCounter++}`} className="block mb-1">
+        {renderInlineMarkdown(line)}
+      </span>
+    );
+  }
+
+  // Flush any remaining list
+  flushList();
+
+  return elements;
+}
+
+// Render inline markdown (bold, italic, code)
+function renderInlineMarkdown(text: string): React.ReactNode[] {
+  const elements: React.ReactNode[] = [];
+  let remaining = text;
+  let keyCounter = 0;
+
+  while (remaining.length > 0) {
+    // Bold: **text** or __text__
+    const boldMatch = remaining.match(/^([\s\S]*?)\*\*(.+?)\*\*/) || remaining.match(/^([\s\S]*?)__(.+?)__/);
+    if (boldMatch) {
+      if (boldMatch[1]) {
+        elements.push(<span key={`t-${keyCounter++}`}>{boldMatch[1]}</span>);
+      }
+      elements.push(<strong key={`b-${keyCounter++}`} className="font-semibold text-white">{boldMatch[2]}</strong>);
+      remaining = remaining.slice(boldMatch[0].length);
+      continue;
+    }
+
+    // Inline code: `code` (check before italic to avoid conflicts)
+    const codeMatch = remaining.match(/^([\s\S]*?)`([^`]+)`/);
+    if (codeMatch) {
+      if (codeMatch[1]) {
+        elements.push(<span key={`t-${keyCounter++}`}>{codeMatch[1]}</span>);
+      }
+      elements.push(
+        <code key={`c-${keyCounter++}`} className="px-1.5 py-0.5 bg-gray-700/50 text-pink-300 rounded text-xs font-mono">
+          {codeMatch[2]}
+        </code>
+      );
+      remaining = remaining.slice(codeMatch[0].length);
+      continue;
+    }
+
+    // Italic: *text* (but not **)
+    const italicMatch = remaining.match(/^([\s\S]*?)\*([^*]+)\*/);
+    if (italicMatch && !italicMatch[1].endsWith('*')) {
+      if (italicMatch[1]) {
+        elements.push(<span key={`t-${keyCounter++}`}>{italicMatch[1]}</span>);
+      }
+      elements.push(<em key={`i-${keyCounter++}`} className="italic text-gray-200">{italicMatch[2]}</em>);
+      remaining = remaining.slice(italicMatch[0].length);
+      continue;
+    }
+
+    // No more matches - add rest as plain text
+    elements.push(<span key={`t-${keyCounter++}`}>{remaining}</span>);
+    break;
+  }
+
+  return elements;
+}
+
+function TypewriterText({ text, isActive, onComplete }: { text: string; isActive: boolean; onComplete?: () => void }) {
+  // Clean the text first
+  const cleanedText = cleanThinkingContent(text);
+  const [displayedLength, setDisplayedLength] = useState(0);
+  const prevTextRef = useRef(cleanedText);
 
   useEffect(() => {
-    if (scrollRef.current && isActive) {
+    // If text grew, we need to animate the new portion
+    if (cleanedText.length > prevTextRef.current.length) {
+      // Start from where we were
+      const startFrom = Math.min(displayedLength, prevTextRef.current.length);
+      setDisplayedLength(startFrom);
+    }
+    prevTextRef.current = cleanedText;
+  }, [cleanedText, displayedLength]);
+
+  useEffect(() => {
+    if (displayedLength < cleanedText.length) {
+      // Typing speed: faster for longer texts, with some randomness for natural feel
+      const baseSpeed = 5; // ms per character (faster for better UX)
+      const variance = Math.random() * 8; // 0-8ms random variance
+      const speed = baseSpeed + variance;
+
+      const timer = setTimeout(() => {
+        // Type multiple characters at once for longer texts
+        const charsToAdd = cleanedText.length > 500 ? 4 : cleanedText.length > 200 ? 3 : 2;
+        setDisplayedLength(prev => Math.min(prev + charsToAdd, cleanedText.length));
+      }, speed);
+
+      return () => clearTimeout(timer);
+    } else if (onComplete && displayedLength >= cleanedText.length) {
+      onComplete();
+    }
+  }, [displayedLength, cleanedText, onComplete]);
+
+  const displayedText = cleanedText.slice(0, displayedLength);
+  const showCursor = isActive && displayedLength < cleanedText.length;
+
+  return (
+    <span className="inline">
+      {renderMarkdown(displayedText)}
+      {showCursor && (
+        <span className="inline-block w-2 h-4 bg-white/70 ml-0.5 animate-pulse align-middle" />
+      )}
+      {isActive && displayedLength >= cleanedText.length && (
+        <span className="inline-block w-2 h-4 bg-white/50 ml-0.5 animate-pulse align-middle" />
+      )}
+    </span>
+  );
+}
+
+function ThinkingBlock({ thinking, isActive, skipAnimation }: { thinking: ParsedThinking; isActive: boolean; skipAnimation?: boolean }) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const [completedSections, setCompletedSections] = useState<Set<number>>(new Set());
+  const [isExpanded, setIsExpanded] = useState(true);
+
+  // Auto-scroll when content changes (only when expanded)
+  useEffect(() => {
+    if (scrollRef.current && isExpanded) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
-  }, [thinking.raw, isActive]);
+  }, [thinking.raw, completedSections, isExpanded]);
+
+  // Reset completed sections when thinking changes significantly
+  useEffect(() => {
+    if (thinking.sections.length === 0) {
+      setCompletedSections(new Set());
+    }
+  }, [thinking.sections.length]);
+
+  // Auto-expand when active
+  useEffect(() => {
+    if (isActive) {
+      setIsExpanded(true);
+    }
+  }, [isActive]);
 
   const typeConfig = {
     observation: { icon: '👁️', color: 'border-l-blue-400', bg: 'bg-blue-500/5' },
@@ -173,43 +386,123 @@ function ThinkingBlock({ thinking, isActive }: { thinking: ParsedThinking; isAct
     finding: { icon: '💡', color: 'border-l-green-400', bg: 'bg-green-500/5' },
   };
 
+  const handleSectionComplete = (index: number) => {
+    setCompletedSections(prev => {
+      const newSet = new Set(Array.from(prev));
+      newSet.add(index);
+      return newSet;
+    });
+  };
+
+  // Calculate summary for collapsed state
+  const getSummary = () => {
+    if (thinking.sections.length === 0) return 'Thinking...';
+    const firstSection = thinking.sections[0];
+    const preview = firstSection.content.substring(0, 80);
+    return preview + (firstSection.content.length > 80 ? '...' : '');
+  };
+
   return (
-    <div ref={scrollRef} className="space-y-3 max-h-[400px] overflow-y-auto pr-2">
-      {thinking.sections.map((section, i) => {
-        const config = typeConfig[section.type];
-        return (
-          <div
-            key={i}
-            className={`${config.bg} border-l-4 ${config.color} rounded-r-lg p-3 transition-all`}
+    <div className="rounded-xl border border-purple-500/20 bg-purple-500/5 overflow-hidden">
+      {/* Collapsible Header - Google-style */}
+      <button
+        onClick={() => setIsExpanded(!isExpanded)}
+        className="w-full px-4 py-3 flex items-center gap-3 hover:bg-purple-500/10 transition-colors"
+      >
+        {/* Sparkle icon with animation when active */}
+        <div className={`relative ${isActive ? 'animate-pulse' : ''}`}>
+          <svg
+            className={`w-5 h-5 ${isActive ? 'text-purple-400' : 'text-purple-500/70'}`}
+            viewBox="0 0 24 24"
+            fill="currentColor"
           >
-            <div className="flex items-center gap-2 mb-1.5">
-              <span className="text-sm">{config.icon}</span>
-              <span className="text-xs font-semibold text-gray-400 uppercase tracking-wide">
-                {section.title}
-              </span>
-            </div>
-            <p className="text-sm text-gray-300 leading-relaxed whitespace-pre-wrap">
-              {section.content}
-              {isActive && i === thinking.sections.length - 1 && (
-                <span className="inline-block w-2 h-4 bg-white/50 ml-1 animate-pulse" />
-              )}
-            </p>
-          </div>
-        );
-      })}
-      {thinking.sections.length === 0 && isActive && (
-        <div className="flex items-center gap-2 text-gray-400">
-          <div className="w-2 h-2 rounded-full bg-blue-400 animate-pulse" />
-          <span className="text-sm">Thinking...</span>
+            <path d="M12 2L13.09 8.26L19 9L13.09 9.74L12 16L10.91 9.74L5 9L10.91 8.26L12 2Z" />
+            <path d="M18 14L18.62 17.38L22 18L18.62 18.62L18 22L17.38 18.62L14 18L17.38 17.38L18 14Z" opacity="0.7" />
+            <path d="M6 14L6.47 16.53L9 17L6.47 17.47L6 20L5.53 17.47L3 17L5.53 16.53L6 14Z" opacity="0.5" />
+          </svg>
+          {isActive && (
+            <span className="absolute -top-1 -right-1 w-2 h-2 bg-purple-400 rounded-full animate-ping" />
+          )}
         </div>
-      )}
+
+        <span className={`font-medium ${isActive ? 'text-purple-300' : 'text-purple-400/80'}`}>
+          {isActive ? 'Thinking...' : 'Thought process'}
+        </span>
+
+        {/* Collapsed preview */}
+        {!isExpanded && !isActive && (
+          <span className="text-sm text-gray-500 truncate flex-1 text-left ml-2">
+            {getSummary()}
+          </span>
+        )}
+
+        {/* Expand/collapse chevron */}
+        <svg
+          className={`w-5 h-5 text-purple-400/60 transition-transform duration-200 ml-auto ${isExpanded ? 'rotate-180' : ''}`}
+          fill="none"
+          viewBox="0 0 24 24"
+          stroke="currentColor"
+        >
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+        </svg>
+      </button>
+
+      {/* Expandable Content */}
+      <div
+        className={`overflow-hidden transition-all duration-300 ease-in-out ${
+          isExpanded ? 'max-h-[500px] opacity-100' : 'max-h-0 opacity-0'
+        }`}
+      >
+        <div ref={scrollRef} className="px-4 pb-4 space-y-3 max-h-[400px] overflow-y-auto">
+          {thinking.sections.map((section, i) => {
+            const config = typeConfig[section.type];
+            const isLastSection = i === thinking.sections.length - 1;
+            // Skip animation if explicitly told to, or if section was already completed
+            const shouldAnimate = !skipAnimation && (isActive || !completedSections.has(i));
+
+            return (
+              <div
+                key={i}
+                className={`${config.bg} border-l-4 ${config.color} rounded-r-lg p-3 transition-all`}
+              >
+                <div className="flex items-center gap-2 mb-1.5">
+                  <span className="text-sm">{config.icon}</span>
+                  <span className="text-xs font-semibold text-gray-400 uppercase tracking-wide">
+                    {section.title}
+                  </span>
+                </div>
+                <div className="text-sm text-gray-300 leading-relaxed">
+                  {shouldAnimate ? (
+                    <TypewriterText
+                      text={section.content}
+                      isActive={isActive && isLastSection}
+                      onComplete={() => handleSectionComplete(i)}
+                    />
+                  ) : (
+                    renderMarkdown(section.content)
+                  )}
+                </div>
+              </div>
+            );
+          })}
+          {thinking.sections.length === 0 && isActive && (
+            <div className="flex items-center gap-2 text-gray-400 py-2">
+              <div className="w-2 h-2 rounded-full bg-purple-400 animate-pulse" />
+              <span className="text-sm">Processing...</span>
+            </div>
+          )}
+        </div>
+      </div>
     </div>
   );
 }
 
 function ResultBlock({ result, agent }: { result: ParsedResult; agent: string }) {
+  // Ensure patterns is an array
+  const patterns = Array.isArray(result.patterns) ? result.patterns : [];
+
   // Detective results
-  if (agent === 'detective' && result.patterns) {
+  if (agent === 'detective' && patterns.length > 0) {
     return (
       <div className="space-y-4">
         {/* Complexity Badge */}
@@ -230,10 +523,10 @@ function ResultBlock({ result, agent }: { result: ParsedResult; agent: string })
         {/* Patterns */}
         <div>
           <h4 className="text-xs font-semibold text-gray-400 uppercase tracking-wide mb-2">
-            Detected Patterns ({result.patterns.length})
+            Detected Patterns ({patterns.length})
           </h4>
           <div className="space-y-2">
-            {result.patterns.map((pattern, i) => (
+            {patterns.map((pattern, i) => (
               <div key={i} className="bg-gray-800/50 rounded-lg p-3 border border-gray-700/50">
                 <div className="flex items-center justify-between mb-1">
                   <span className="font-medium text-sm text-white">{pattern.name}</span>
@@ -241,14 +534,14 @@ function ResultBlock({ result, agent }: { result: ParsedResult; agent: string })
                     <div className="w-16 h-1.5 bg-gray-700 rounded-full overflow-hidden">
                       <div
                         className="h-full bg-gradient-to-r from-blue-500 to-purple-500 rounded-full"
-                        style={{ width: `${pattern.confidence}%` }}
+                        style={{ width: `${pattern.confidence || 0}%` }}
                       />
                     </div>
-                    <span className="text-xs text-gray-400">{pattern.confidence}%</span>
+                    <span className="text-xs text-gray-400">{pattern.confidence || 0}%</span>
                   </div>
                 </div>
-                <p className="text-xs text-gray-400">{pattern.description}</p>
-                {pattern.locations.length > 0 && (
+                <p className="text-xs text-gray-400">{pattern.description || ''}</p>
+                {Array.isArray(pattern.locations) && pattern.locations.length > 0 && (
                   <div className="flex flex-wrap gap-1 mt-2">
                     {pattern.locations.map((loc, j) => (
                       <span key={j} className="px-2 py-0.5 bg-gray-700/50 rounded text-xs text-gray-300">
@@ -285,7 +578,7 @@ function ResultBlock({ result, agent }: { result: ParsedResult; agent: string })
   }
 
   // Decoder results
-  if (agent === 'decoder' && result.decodedStrings) {
+  if (agent === 'decoder' && result.decodedStrings && result.decodedStrings.length > 0) {
     return (
       <div>
         <h4 className="text-xs font-semibold text-gray-400 uppercase tracking-wide mb-2">
@@ -294,10 +587,19 @@ function ResultBlock({ result, agent }: { result: ParsedResult; agent: string })
         <div className="space-y-2 max-h-[300px] overflow-y-auto">
           {result.decodedStrings.map((item, i) => (
             <div key={i} className="bg-gray-800/50 rounded-lg p-2 border border-gray-700/50">
-              <div className="flex items-center gap-2 text-xs">
-                <code className="px-2 py-1 bg-red-500/10 text-red-300 rounded">{item.original.substring(0, 30)}...</code>
+              <div className="flex items-center gap-2 text-xs flex-wrap">
+                <code className="px-2 py-1 bg-red-500/10 text-red-300 rounded max-w-[200px] truncate">
+                  {item.original}
+                </code>
                 <span className="text-gray-500">→</span>
-                <code className="px-2 py-1 bg-green-500/10 text-green-300 rounded">{item.decoded}</code>
+                <code className="px-2 py-1 bg-green-500/10 text-green-300 rounded">
+                  {item.decoded}
+                </code>
+                {item.encoding && (
+                  <span className="px-2 py-0.5 bg-gray-700/50 text-gray-400 rounded text-xs">
+                    {item.encoding}
+                  </span>
+                )}
               </div>
             </div>
           ))}
@@ -306,8 +608,22 @@ function ResultBlock({ result, agent }: { result: ParsedResult; agent: string })
     );
   }
 
+  // Decoder fallback - no encoded strings found
+  if (agent === 'decoder') {
+    return (
+      <div className="bg-gray-800/50 rounded-lg p-4 border border-gray-700/50">
+        <p className="text-sm text-gray-300 flex items-center gap-2">
+          <span>✓</span>
+          {result.decodedStrings?.length === 0
+            ? 'No encoded strings found to decode'
+            : 'Strings decoded successfully'}
+        </p>
+      </div>
+    );
+  }
+
   // Renamer results
-  if (agent === 'renamer' && result.renames) {
+  if (agent === 'renamer' && result.renames && result.renames.length > 0) {
     return (
       <div>
         <h4 className="text-xs font-semibold text-gray-400 uppercase tracking-wide mb-2">
@@ -319,7 +635,10 @@ function ResultBlock({ result, agent }: { result: ParsedResult; agent: string })
               <div className="flex items-center gap-2 mb-1">
                 <code className="px-2 py-1 bg-gray-700 text-gray-300 rounded text-xs">{item.original}</code>
                 <span className="text-gray-500">→</span>
-                <code className="px-2 py-1 bg-purple-500/10 text-purple-300 rounded text-xs">{item.renamed}</code>
+                <code className="px-2 py-1 bg-purple-500/10 text-purple-300 rounded text-xs">{item.suggested}</code>
+                {item.confidence && (
+                  <span className="text-xs text-gray-500">({item.confidence}%)</span>
+                )}
               </div>
               <p className="text-xs text-gray-500">{item.reason}</p>
             </div>
@@ -329,7 +648,81 @@ function ResultBlock({ result, agent }: { result: ParsedResult; agent: string })
     );
   }
 
-  // Summary for documenter/simplifier
+  // Simplifier results
+  if (agent === 'simplifier' && result.simplifications && result.simplifications.length > 0) {
+    return (
+      <div>
+        <h4 className="text-xs font-semibold text-gray-400 uppercase tracking-wide mb-2">
+          Simplifications Applied ({result.simplifications.length})
+        </h4>
+        <div className="space-y-2 max-h-[300px] overflow-y-auto">
+          {result.simplifications.map((item, i) => (
+            <div key={i} className="bg-gray-800/50 rounded-lg p-3 border border-gray-700/50">
+              <div className="flex items-center gap-2 mb-2">
+                <span className="px-2 py-0.5 bg-orange-500/10 text-orange-300 rounded text-xs font-medium">
+                  {item.type}
+                </span>
+              </div>
+              <p className="text-xs text-gray-300 mb-2">{item.description}</p>
+              {item.before && item.after && (
+                <div className="flex items-center gap-2 text-xs">
+                  <code className="px-2 py-1 bg-red-500/10 text-red-300 rounded max-w-[150px] truncate">
+                    {item.before}
+                  </code>
+                  <span className="text-gray-500">→</span>
+                  <code className="px-2 py-1 bg-green-500/10 text-green-300 rounded max-w-[150px] truncate">
+                    {item.after}
+                  </code>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  // Documenter results
+  if (agent === 'documenter') {
+    return (
+      <div className="space-y-4">
+        {result.summary && (
+          <div className="bg-gray-800/50 rounded-lg p-4 border border-gray-700/50">
+            <h4 className="text-xs font-semibold text-gray-400 uppercase tracking-wide mb-2">Code Summary</h4>
+            <p className="text-sm text-gray-300">{result.summary}</p>
+          </div>
+        )}
+        {result.documentation && result.documentation.length > 0 && (
+          <div>
+            <h4 className="text-xs font-semibold text-gray-400 uppercase tracking-wide mb-2">
+              Documentation Added ({result.documentation.length})
+            </h4>
+            <div className="space-y-2 max-h-[200px] overflow-y-auto">
+              {result.documentation.map((item, i) => (
+                <div key={i} className="bg-gray-800/50 rounded-lg p-2 border border-gray-700/50">
+                  <div className="flex items-center gap-2 mb-1">
+                    <code className="px-2 py-0.5 bg-cyan-500/10 text-cyan-300 rounded text-xs">{item.target}</code>
+                    <span className="text-xs text-gray-500">({item.type})</span>
+                  </div>
+                  <p className="text-xs text-gray-400">{item.description}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+        {!result.summary && (!result.documentation || result.documentation.length === 0) && (
+          <div className="bg-green-500/10 rounded-lg p-4 border border-green-500/20">
+            <p className="text-sm text-green-300 flex items-center gap-2">
+              <span>✓</span>
+              Documentation added to code
+            </p>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // Summary fallback for other agents
   if (result.summary) {
     return (
       <div className="bg-gray-800/50 rounded-lg p-4 border border-gray-700/50">
@@ -339,45 +732,72 @@ function ResultBlock({ result, agent }: { result: ParsedResult; agent: string })
     );
   }
 
-  // Fallback - show raw
+  // Fallback - show completion message
   return (
-    <div className="bg-gray-800/50 rounded-lg p-3 border border-gray-700/50">
-      <p className="text-xs text-gray-400 font-mono whitespace-pre-wrap">{result.raw.substring(0, 500)}...</p>
+    <div className="bg-green-500/10 rounded-lg p-4 border border-green-500/20">
+      <p className="text-sm text-green-300 flex items-center gap-2">
+        <span>✓</span>
+        Agent completed successfully
+      </p>
     </div>
   );
 }
 
 export default function AgentThinkingPanel({ messages, currentAgent }: AgentThinkingPanelProps) {
   const [activeTab, setActiveTab] = useState<string>('formatter');
+  const [completedAgents, setCompletedAgents] = useState<Set<string>>(new Set());
+  const contentScrollRef = useRef<HTMLDivElement>(null);
+  const resultsRef = useRef<HTMLDivElement>(null);
 
   // Track agent data using refs to avoid re-render loops
   const agentData = useRef<Record<string, { thinking: string; result: string; status: 'pending' | 'active' | 'complete' }>>({});
   const chunkProgressRef = useRef<ChunkProgress | null>(null);
 
-  // Process messages (using refs to avoid state updates during render)
-  messages.forEach((msg) => {
-    // Handle chunk progress
-    if (msg.type === 'chunk-progress') {
-      try {
-        chunkProgressRef.current = JSON.parse(msg.content) as ChunkProgress;
-      } catch {}
-      return;
-    }
-    if (!agentData.current[msg.agent]) {
-      agentData.current[msg.agent] = { thinking: '', result: '', status: 'pending' };
-    }
+  // Track which agents have been viewed (to skip animation on revisit)
+  const viewedAgents = useRef<Set<string>>(new Set());
 
-    if (msg.type === 'start') {
-      agentData.current[msg.agent].status = 'active';
-      agentData.current[msg.agent].thinking = '';
-    } else if (msg.type === 'thinking') {
-      agentData.current[msg.agent].thinking += msg.content;
-    } else if (msg.type === 'result') {
-      agentData.current[msg.agent].result = msg.content;
-    } else if (msg.type === 'complete' && msg.agent !== 'pipeline') {
-      agentData.current[msg.agent].status = 'complete';
+  // Track which agents have had their results shown (to avoid re-scrolling)
+  const resultsShownFor = useRef<Set<string>>(new Set());
+
+  // Process messages and track completed agents
+  useEffect(() => {
+    let hasNewCompletion = false;
+
+    messages.forEach((msg) => {
+      // Handle chunk progress
+      if (msg.type === 'chunk-progress') {
+        try {
+          chunkProgressRef.current = JSON.parse(msg.content) as ChunkProgress;
+        } catch {}
+        return;
+      }
+      if (!agentData.current[msg.agent]) {
+        agentData.current[msg.agent] = { thinking: '', result: '', status: 'pending' };
+      }
+
+      if (msg.type === 'start') {
+        agentData.current[msg.agent].status = 'active';
+        agentData.current[msg.agent].thinking = '';
+      } else if (msg.type === 'thinking') {
+        agentData.current[msg.agent].thinking += msg.content;
+      } else if (msg.type === 'result') {
+        agentData.current[msg.agent].result = msg.content;
+      } else if (msg.type === 'complete' && msg.agent !== 'pipeline') {
+        if (agentData.current[msg.agent].status !== 'complete') {
+          hasNewCompletion = true;
+        }
+        agentData.current[msg.agent].status = 'complete';
+      }
+    });
+
+    // Update completed agents state (triggers re-render for scroll effect)
+    if (hasNewCompletion) {
+      const completed = AGENT_ORDER.filter(
+        agent => agentData.current[agent]?.status === 'complete'
+      );
+      setCompletedAgents(new Set(completed));
     }
-  });
+  }, [messages]);
 
   // Get chunk progress for rendering
   const chunkProgress = chunkProgressRef.current;
@@ -388,6 +808,60 @@ export default function AgentThinkingPanel({ messages, currentAgent }: AgentThin
       setActiveTab(currentAgent);
     }
   }, [currentAgent]);
+
+  // Mark current tab as viewed when switching
+  useEffect(() => {
+    if (activeTab && agentData.current[activeTab]?.status !== 'pending') {
+      // Small delay to let animation start before marking as viewed
+      const timer = setTimeout(() => {
+        viewedAgents.current.add(activeTab);
+      }, 100);
+      return () => clearTimeout(timer);
+    }
+  }, [activeTab]);
+
+  // Determine if we should animate for this agent
+  const shouldAnimateAgent = (agent: string): boolean => {
+    // Always animate if it's the current active agent
+    if (agent === currentAgent) return true;
+
+    // Don't animate if already viewed and not currently active
+    if (viewedAgents.current.has(agent) && agent !== currentAgent) return false;
+
+    return true;
+  };
+
+  // Auto-scroll to results when an agent completes
+  useEffect(() => {
+    const activeData = agentData.current[activeTab];
+
+    // Check if this agent just completed and we haven't shown results yet
+    if (
+      activeData?.status === 'complete' &&
+      activeData?.result &&
+      !resultsShownFor.current.has(activeTab)
+    ) {
+      // Mark as shown
+      resultsShownFor.current.add(activeTab);
+
+      // Scroll to results after a brief delay (let the UI update)
+      const scrollTimer = setTimeout(() => {
+        if (resultsRef.current && contentScrollRef.current) {
+          // Calculate the position to scroll to
+          const containerRect = contentScrollRef.current.getBoundingClientRect();
+          const resultsRect = resultsRef.current.getBoundingClientRect();
+          const scrollOffset = resultsRect.top - containerRect.top + contentScrollRef.current.scrollTop - 20;
+
+          contentScrollRef.current.scrollTo({
+            top: scrollOffset,
+            behavior: 'smooth'
+          });
+        }
+      }, 500);
+
+      return () => clearTimeout(scrollTimer);
+    }
+  }, [activeTab, completedAgents]); // Re-run when completedAgents changes
 
   // Get agents that have started
   const startedAgents = AGENT_ORDER.filter(
@@ -400,9 +874,9 @@ export default function AgentThinkingPanel({ messages, currentAgent }: AgentThin
   const parsedResult = activeData?.result ? parseResultContent(activeData.result) : null;
 
   return (
-    <div className="h-full flex flex-col bg-[#0d0d12]">
+    <div className="flex flex-col bg-[#0d0d12] min-h-[200px] max-h-full">
       {/* Tabs */}
-      <div className="flex border-b border-white/10 bg-black/30 overflow-x-auto">
+      <div className="flex border-b border-white/10 bg-black/30 overflow-x-auto flex-shrink-0">
         {AGENT_ORDER.map((agentKey, index) => {
           const config = AGENT_CONFIG[agentKey];
           const data = agentData.current[agentKey];
@@ -448,10 +922,10 @@ export default function AgentThinkingPanel({ messages, currentAgent }: AgentThin
       </div>
 
       {/* Content Area */}
-      <div className="flex-1 overflow-hidden">
+      <div className="flex-1 overflow-hidden min-h-0">
         {startedAgents.length === 0 ? (
           // Empty state
-          <div className="h-full flex items-center justify-center">
+          <div className="py-12 flex items-center justify-center">
             <div className="text-center">
               <div className="w-16 h-16 mx-auto mb-4 rounded-2xl bg-gradient-to-br from-blue-500/20 to-purple-500/20 flex items-center justify-center">
                 <span className="text-3xl">🤖</span>
@@ -464,9 +938,9 @@ export default function AgentThinkingPanel({ messages, currentAgent }: AgentThin
           </div>
         ) : (
           // Agent content
-          <div className="h-full flex flex-col">
+          <div className="flex flex-col">
             {/* Agent Header */}
-            <div className={`px-5 py-4 ${activeConfig.bgColor} border-b ${activeConfig.borderColor}`}>
+            <div className={`px-5 py-4 ${activeConfig.bgColor} border-b ${activeConfig.borderColor} flex-shrink-0`}>
               <div className="flex items-center gap-3">
                 <div className={`w-10 h-10 rounded-xl ${activeConfig.bgColor} border ${activeConfig.borderColor} flex items-center justify-center text-xl`}>
                   {activeConfig.icon}
@@ -491,7 +965,7 @@ export default function AgentThinkingPanel({ messages, currentAgent }: AgentThin
             </div>
 
             {/* Scrollable Content */}
-            <div className="flex-1 overflow-y-auto p-5 space-y-4">
+            <div ref={contentScrollRef} className="overflow-y-auto p-5 space-y-4 max-h-[500px]">
               {/* Thinking Section */}
               {parsedThinking.raw && (
                 <div>
@@ -499,13 +973,17 @@ export default function AgentThinkingPanel({ messages, currentAgent }: AgentThin
                     <span className="text-lg">🧠</span>
                     <h4 className="text-sm font-semibold text-gray-300">Agent Reasoning</h4>
                   </div>
-                  <ThinkingBlock thinking={parsedThinking} isActive={activeData?.status === 'active'} />
+                  <ThinkingBlock
+                    thinking={parsedThinking}
+                    isActive={activeData?.status === 'active'}
+                    skipAnimation={!shouldAnimateAgent(activeTab)}
+                  />
                 </div>
               )}
 
               {/* Result Section */}
               {parsedResult && activeData?.status === 'complete' && (
-                <div>
+                <div ref={resultsRef}>
                   <div className="flex items-center gap-2 mb-3">
                     <span className="text-lg">📋</span>
                     <h4 className="text-sm font-semibold text-gray-300">Results</h4>

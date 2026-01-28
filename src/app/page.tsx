@@ -360,8 +360,8 @@ export default function Home() {
 
           {/* PROCESSING STATE */}
           {appState === 'processing' && (
-            <div className="flex-1 flex flex-col p-6">
-              <div className="max-w-5xl mx-auto w-full flex-1 flex flex-col">
+            <div className="flex-1 flex flex-col p-6 items-center justify-start">
+              <div className="max-w-5xl w-full">
                 {/* Processing Header */}
                 <div className="text-center mb-6">
                   <div className="inline-flex items-center gap-3 px-6 py-3 rounded-full bg-purple-500/10 border border-purple-500/30">
@@ -373,9 +373,9 @@ export default function Home() {
                 </div>
 
                 {/* Agent Thinking Panel */}
-                <div className="flex-1 relative group">
+                <div className="relative group">
                   <div className="absolute -inset-1 bg-gradient-to-r from-purple-500 to-pink-500 rounded-2xl blur-lg opacity-20" />
-                  <div className="relative h-full rounded-2xl overflow-hidden border border-white/10 bg-gray-900/80 backdrop-blur-xl">
+                  <div className="relative rounded-2xl overflow-hidden border border-white/10 bg-gray-900/80 backdrop-blur-xl">
                     <AgentThinkingPanel
                       messages={agentMessages}
                       currentAgent={currentAgent}
@@ -542,7 +542,7 @@ export default function Home() {
         <footer className="border-t border-white/5 py-4">
           <div className="max-w-7xl mx-auto px-6 flex items-center justify-between text-sm text-gray-500">
             <span>CodeArchaeologist</span>
-            <span>Built with Next.js & Gemini 3 API</span>
+            <span>Built with Next.js & Google AI Studio</span>
           </div>
         </footer>
       </div>

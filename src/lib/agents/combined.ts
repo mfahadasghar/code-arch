@@ -1,4 +1,5 @@
 import { streamContent } from '../gemini';
+import { CodeContext, createContextPrompt } from './context-extractor';
 
 export interface CombinedResult {
   thinking: string;
@@ -12,7 +13,48 @@ export interface CombinedResult {
   summary: string;
 }
 
-const COMBINED_PROMPT = `You are a CODE DEOBFUSCATION EXPERT. Your task is to analyze and deobfuscate JavaScript code in a SINGLE pass.
+const COMBINED_PROMPT = `You are a CODE DEOBFUSCATION EXPERT. Your task is to deobfuscate this JavaScript code chunk.
+
+{CONTEXT}
+
+## YOUR TASK
+Deobfuscate the code below. You MUST:
+1. DECODE any encoded/encrypted strings using the patterns identified above
+2. RENAME variables and functions using the suggested names from context (be consistent!)
+3. SIMPLIFY control flow (remove dead code, simplify conditionals)
+4. ADD brief documentation comments where helpful
+
+IMPORTANT RULES:
+- Preserve the exact behavior of the code
+- Use the naming suggestions from context for consistency across chunks
+- Make the code readable and maintainable
+- Output valid, runnable JavaScript
+
+Format your response EXACTLY like this:
+
+<thinking>
+[Your analysis - identify what this chunk does, apply context knowledge]
+</thinking>
+
+<result>
+{
+  "patterns": [
+    {"name": "Pattern Name", "confidence": 95, "description": "Brief description"}
+  ],
+  "complexity": "medium",
+  "summary": "What this chunk does",
+  "deobfuscatedCode": "// The complete deobfuscated code here..."
+}
+</result>
+
+IMPORTANT: The "deobfuscatedCode" must be the COMPLETE transformed code for this chunk.
+
+Deobfuscate this code chunk:
+\`\`\`javascript
+{CODE}
+\`\`\``;
+
+const COMBINED_PROMPT_NO_CONTEXT = `You are a CODE DEOBFUSCATION EXPERT. Your task is to analyze and deobfuscate JavaScript code in a SINGLE pass.
 
 Perform ALL of the following tasks:
 1. DETECT obfuscation patterns (string encoding, variable mangling, control flow, etc.)
@@ -55,9 +97,19 @@ Deobfuscate this code:
 export async function* deobfuscateChunk(
   code: string,
   chunkId: number,
-  totalChunks: number
+  totalChunks: number,
+  context?: CodeContext
 ): AsyncGenerator<{ type: 'thinking' | 'result' | 'progress', content: string }, CombinedResult, unknown> {
-  const prompt = COMBINED_PROMPT.replace('{CODE}', code);
+  // Build prompt with or without context
+  let prompt: string;
+  if (context) {
+    const contextPrompt = createContextPrompt(context);
+    prompt = COMBINED_PROMPT
+      .replace('{CONTEXT}', contextPrompt)
+      .replace('{CODE}', code);
+  } else {
+    prompt = COMBINED_PROMPT_NO_CONTEXT.replace('{CODE}', code);
+  }
 
   let fullResponse = '';
   let thinkingContent = '';
@@ -103,11 +155,7 @@ export async function* deobfuscateChunk(
 
   if (resultMatch) {
     try {
-      // Try to extract JSON from the result
       const jsonStr = resultMatch[1].trim();
-
-      // Handle case where code contains backticks or special chars
-      // Extract deobfuscatedCode separately if JSON parsing fails
       const parsed = JSON.parse(jsonStr);
       result = { ...result, ...parsed };
     } catch (e) {

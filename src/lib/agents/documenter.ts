@@ -39,16 +39,18 @@ Format your response EXACTLY like this:
     {
       "target": "functionName",
       "type": "function",
-      "description": "What this function does",
-      "params": [
-        { "name": "param1", "type": "string", "description": "What this param is for" }
-      ],
-      "returns": { "type": "boolean", "description": "What is returned" }
+      "description": "What this function does"
     }
   ],
-  "documentedCode": "// The full code with JSDoc comments and inline documentation..."
+  "documentedCode": "/**\\n * Greets a user by name\\n * @param {string} name - The name to greet\\n * @returns {string} The greeting message\\n */\\nfunction greet(name) { return 'Hello ' + name; }"
 }
 </result>
+
+CRITICAL:
+- The result MUST be valid JSON
+- Escape all quotes, backslashes, and newlines in "documentedCode" properly (use \\n for newlines)
+- "documentation" must be an array (even if empty: [])
+- "documentedCode" must contain the COMPLETE code with JSDoc comments added
 
 Document this code:
 \`\`\`javascript
@@ -99,7 +101,25 @@ export async function* documentCode(
       const parsed = JSON.parse(resultMatch[1]);
       result = { ...result, ...parsed };
     } catch (e) {
-      console.error('Failed to parse documenter result:', e);
+      console.error('Failed to parse documenter result, attempting extraction:', e);
+      // Try to extract documentedCode manually
+      const codeMatch = resultMatch[1].match(/"documentedCode"\s*:\s*"([\s\S]*?)(?:"\s*\}|\"\s*,)/);
+      if (codeMatch) {
+        try {
+          result.documentedCode = JSON.parse(`"${codeMatch[1]}"`);
+        } catch {
+          // Try extracting code block from response
+          const codeBlockMatch = fullResponse.match(/```javascript\n([\s\S]*?)\n```/);
+          if (codeBlockMatch) {
+            result.documentedCode = codeBlockMatch[1];
+          }
+        }
+      }
+      // Try to extract summary
+      const summaryMatch = resultMatch[1].match(/"summary"\s*:\s*"([^"]+)"/);
+      if (summaryMatch) {
+        result.summary = summaryMatch[1];
+      }
     }
   }
 

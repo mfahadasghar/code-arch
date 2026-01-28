@@ -16,7 +16,7 @@ const DECODER_PROMPT = `You are the DECODER AGENT - an expert in decoding obfusc
 The DETECTIVE AGENT found these patterns:
 {PATTERNS}
 
-Your task: Decode ALL encoded strings in the code.
+Your task: Decode ALL encoded strings in the code and output the FULL transformed code.
 
 IMPORTANT: Think out loud. Show your decoding process step by step.
 
@@ -38,14 +38,20 @@ Format your response EXACTLY like this:
 {
   "decodedStrings": [
     {
-      "original": "\\x48\\x65\\x6c\\x6c\\x6f",
+      "original": "\\\\x48\\\\x65\\\\x6c\\\\x6c\\\\x6f",
       "decoded": "Hello",
       "encoding": "hex"
     }
   ],
-  "decodedCode": "// The full code with all strings decoded inline..."
+  "decodedCode": "function example() { return 'Hello'; }"
 }
 </result>
+
+CRITICAL:
+- The result MUST be valid JSON
+- Escape all quotes and backslashes in the "decodedCode" field properly
+- "decodedStrings" must be an array (even if empty: [])
+- "decodedCode" must contain the COMPLETE transformed code as a single string
 
 Decode this code:
 \`\`\`javascript
@@ -99,7 +105,20 @@ export async function* decodeStrings(
       const parsed = JSON.parse(resultMatch[1]);
       result = { ...result, ...parsed };
     } catch (e) {
-      console.error('Failed to parse decoder result:', e);
+      console.error('Failed to parse decoder result, attempting extraction:', e);
+      // Try to extract decodedCode manually
+      const codeMatch = resultMatch[1].match(/"decodedCode"\s*:\s*"([\s\S]*?)(?:"\s*\}|\"\s*,)/);
+      if (codeMatch) {
+        try {
+          result.decodedCode = JSON.parse(`"${codeMatch[1]}"`);
+        } catch {
+          // Try extracting code block from response
+          const codeBlockMatch = fullResponse.match(/```javascript\n([\s\S]*?)\n```/);
+          if (codeBlockMatch) {
+            result.decodedCode = codeBlockMatch[1];
+          }
+        }
+      }
     }
   }
 

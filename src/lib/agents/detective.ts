@@ -43,6 +43,12 @@ Format your response EXACTLY like this:
 }
 </result>
 
+CRITICAL:
+- The result MUST be valid JSON
+- "complexity" must be one of: "low", "medium", "high", "extreme"
+- "patterns" must be an array (even if empty: [])
+- "strategy" must be an array of strings
+
 Analyze this code:
 \`\`\`javascript
 {CODE}
