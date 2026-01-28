@@ -31,6 +31,9 @@ function createMessage(agent: string, type: AgentMessage['type'], content: strin
 // Delay between chunks to avoid rate limiting
 const CHUNK_DELAY_MS = 5000; // 5 seconds between chunks
 
+// Delay after each agent completes to show results
+const AGENT_RESULT_DELAY_MS = 2500; // 2.5 seconds to view results
+
 // Token threshold for switching to chunked mode
 const CHUNK_TOKEN_THRESHOLD = 8000;
 
@@ -258,6 +261,9 @@ export async function POST(request: NextRequest) {
               throw new Error('Detective agent failed to produce results');
             }
 
+            // Delay to show results before next agent
+            await delay(AGENT_RESULT_DELAY_MS);
+
             // Agent 2: Decoder
             controller.enqueue(encoder.encode(createMessage('decoder', 'start', 'Decoding obfuscated strings...')));
 
@@ -272,6 +278,9 @@ export async function POST(request: NextRequest) {
               }
             }
             controller.enqueue(encoder.encode(createMessage('decoder', 'complete', 'String decoding complete')));
+
+            // Delay to show results before next agent
+            await delay(AGENT_RESULT_DELAY_MS);
 
             // Agent 3: Renamer
             controller.enqueue(encoder.encode(createMessage('renamer', 'start', 'Analyzing semantics and renaming identifiers...')));
@@ -288,6 +297,9 @@ export async function POST(request: NextRequest) {
             }
             controller.enqueue(encoder.encode(createMessage('renamer', 'complete', 'Identifier renaming complete')));
 
+            // Delay to show results before next agent
+            await delay(AGENT_RESULT_DELAY_MS);
+
             // Agent 4: Simplifier
             controller.enqueue(encoder.encode(createMessage('simplifier', 'start', 'Simplifying control flow...')));
 
@@ -302,6 +314,9 @@ export async function POST(request: NextRequest) {
               }
             }
             controller.enqueue(encoder.encode(createMessage('simplifier', 'complete', 'Code simplification complete')));
+
+            // Delay to show results before next agent
+            await delay(AGENT_RESULT_DELAY_MS);
 
             // Agent 5: Documenter
             controller.enqueue(encoder.encode(createMessage('documenter', 'start', 'Adding documentation...')));

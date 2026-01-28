@@ -213,6 +213,19 @@ export default function Home() {
     }
   }, [inputCode]);
 
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = useCallback(async () => {
+    if (!deobfuscatedCode) return;
+    try {
+      await navigator.clipboard.writeText(deobfuscatedCode);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch (err) {
+      console.error('Failed to copy:', err);
+    }
+  }, [deobfuscatedCode]);
+
   const handleExport = useCallback(() => {
     if (!deobfuscatedCode) return;
     const blob = new Blob([deobfuscatedCode], { type: 'text/javascript' });
@@ -400,11 +413,58 @@ export default function Home() {
           {appState === 'complete' && (
             <div className="flex-1 flex flex-col p-6 overflow-hidden">
               <div className="max-w-6xl mx-auto w-full flex-1 flex flex-col overflow-hidden">
-                {/* Success Header */}
+                {/* Success Header with Stats */}
                 <div className="text-center mb-4 flex-shrink-0">
-                  <div className="inline-flex items-center gap-3 px-6 py-3 rounded-full bg-green-500/10 border border-green-500/30">
+                  <div className="inline-flex items-center gap-3 px-6 py-3 rounded-full bg-green-500/10 border border-green-500/30 mb-4">
                     <span className="text-green-400 text-xl">✓</span>
                     <span className="text-green-300 font-medium">Deobfuscation Complete</span>
+                  </div>
+
+                  {/* Stats */}
+                  <div className="flex items-center justify-center gap-6 flex-wrap">
+                    {/* Line Reduction */}
+                    <div className="flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-500/10 border border-blue-500/20">
+                      <span className="text-blue-400">📉</span>
+                      <span className="text-sm text-gray-300">
+                        <span className="text-blue-300 font-semibold">{inputCode.split('\n').length}</span>
+                        <span className="text-gray-500 mx-1">→</span>
+                        <span className="text-green-300 font-semibold">{deobfuscatedCode.split('\n').length}</span>
+                        <span className="text-gray-400 ml-1">lines</span>
+                        {inputCode.split('\n').length > deobfuscatedCode.split('\n').length && (
+                          <span className="text-green-400 ml-2">
+                            ({Math.round((1 - deobfuscatedCode.split('\n').length / inputCode.split('\n').length) * 100)}% smaller)
+                          </span>
+                        )}
+                      </span>
+                    </div>
+
+                    {/* Patterns Detected */}
+                    {analysis && (
+                      <div className="flex items-center gap-2 px-4 py-2 rounded-lg bg-purple-500/10 border border-purple-500/20">
+                        <span className="text-purple-400">🔍</span>
+                        <span className="text-sm text-gray-300">
+                          <span className="text-purple-300 font-semibold">
+                            {analysis.obfuscationPatterns.otherPatterns.length}
+                          </span>
+                          <span className="text-gray-400 ml-1">patterns detected</span>
+                        </span>
+                      </div>
+                    )}
+
+                    {/* Complexity */}
+                    {analysis && (
+                      <div className="flex items-center gap-2 px-4 py-2 rounded-lg bg-orange-500/10 border border-orange-500/20">
+                        <span className="text-orange-400">⚡</span>
+                        <span className="text-sm text-gray-300">
+                          <span className="text-orange-300 font-semibold capitalize">
+                            {analysis.summary.includes('high') ? 'High' :
+                             analysis.summary.includes('extreme') ? 'Extreme' :
+                             analysis.summary.includes('medium') ? 'Medium' : 'Low'}
+                          </span>
+                          <span className="text-gray-400 ml-1">complexity</span>
+                        </span>
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -424,6 +484,16 @@ export default function Home() {
                           }`}
                         >
                           📊 Analysis
+                        </button>
+                        <button
+                          onClick={handleCopy}
+                          className={`px-4 py-1.5 rounded-lg text-sm transition-all ${
+                            copied
+                              ? 'bg-green-500/20 text-green-300 border border-green-500/30'
+                              : 'bg-white/5 text-gray-400 hover:text-white border border-white/10 hover:border-white/20'
+                          }`}
+                        >
+                          {copied ? '✓ Copied!' : '📋 Copy'}
                         </button>
                         <button
                           onClick={handleExport}

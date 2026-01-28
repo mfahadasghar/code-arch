@@ -2,9 +2,14 @@ import { GoogleGenerativeAI, GenerativeModel } from '@google/generative-ai';
 
 let genAI: GoogleGenerativeAI | null = null;
 let model: GenerativeModel | null = null;
+let currentModelIndex = 0;
 
-// Using Gemma 3 27B for better rate limits (30 RPM, 15K RPD)
-const MODEL_NAME = 'gemma-3-27b-it';
+// Primary: Gemini 3 Flash, Fallback: Gemma 3
+const MODELS = [
+  'gemini-3-flash-preview',  // Primary: Gemini 3 Flash (latest)
+  'gemma-3-27b-it',          // Fallback: Gemma 3 27B
+];
+
 const MAX_RETRIES = 3;
 const INITIAL_RETRY_DELAY = 3000; // 3 seconds
 
@@ -23,19 +28,44 @@ export function getGeminiClient(): GoogleGenerativeAI {
 }
 
 export function getModel(): GenerativeModel {
-  if (!model) {
-    const client = getGeminiClient();
-    model = client.getGenerativeModel({
-      model: MODEL_NAME,
-      generationConfig: {
-        temperature: 0.7,
-        topP: 0.95,
-        topK: 40,
-        maxOutputTokens: 8192,
-      },
-    });
-  }
+  const modelName = MODELS[currentModelIndex];
+  const client = getGeminiClient();
+  model = client.getGenerativeModel({
+    model: modelName,
+    generationConfig: {
+      temperature: 0.7,
+      topP: 0.95,
+      topK: 40,
+      maxOutputTokens: 8192,
+    },
+  });
   return model;
+}
+
+export function getCurrentModelName(): string {
+  return MODELS[currentModelIndex];
+}
+
+function switchToFallbackModel(): boolean {
+  if (currentModelIndex < MODELS.length - 1) {
+    currentModelIndex++;
+    model = null;
+    console.log(`Switching to fallback model: ${MODELS[currentModelIndex]}`);
+    return true;
+  }
+  return false;
+}
+
+function shouldSwitchModel(error: unknown): boolean {
+  if (error instanceof Error) {
+    const msg = error.message.toLowerCase();
+    return msg.includes('not found') ||
+           msg.includes('not supported') ||
+           msg.includes('invalid') ||
+           msg.includes('permission') ||
+           msg.includes('unavailable');
+  }
+  return false;
 }
 
 async function sleep(ms: number): Promise<void> {
@@ -96,61 +126,96 @@ export async function generateContent(prompt: string): Promise<string> {
 }
 
 export async function* streamContent(prompt: string): AsyncGenerator<string, void, unknown> {
-  const model = getModel();
   const safePrompt = truncatePrompt(prompt);
   let lastError: Error | null = null;
+  let collectedText = '';
 
-  for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
-    try {
-      const result = await model.generateContentStream(safePrompt);
-      let hasYielded = false;
+  // Try with current model, then fallback if needed
+  for (let modelAttempt = 0; modelAttempt <= MODELS.length; modelAttempt++) {
+    const currentModel = getModel();
+    console.log(`Using model: ${getCurrentModelName()}`);
 
-      for await (const chunk of result.stream) {
+    for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
+      try {
+        const result = await currentModel.generateContentStream(safePrompt);
+        let hasYielded = false;
+
         try {
-          const text = chunk.text();
-          if (text) {
-            hasYielded = true;
-            yield text;
+          for await (const chunk of result.stream) {
+            try {
+              const text = chunk.text();
+              if (text) {
+                hasYielded = true;
+                collectedText += text;
+                yield text;
+              }
+            } catch (chunkError) {
+              console.warn('Error processing chunk:', chunkError);
+              continue;
+            }
           }
-        } catch (chunkError) {
-          // Log but don't fail on individual chunk errors
-          console.warn('Error processing chunk:', chunkError);
+        } catch (streamIterationError) {
+          console.warn('Stream iteration error:', streamIterationError);
+          if (hasYielded) {
+            return;
+          }
+          throw streamIterationError;
+        }
+
+        if (hasYielded) {
+          return;
+        }
+
+        throw new Error('No content received from stream');
+      } catch (error) {
+        lastError = error instanceof Error ? error : new Error(String(error));
+        console.error(`Stream attempt ${attempt + 1}/${MAX_RETRIES} with ${getCurrentModelName()} failed:`, lastError.message);
+
+        // Check if we should switch to fallback model
+        if (shouldSwitchModel(error)) {
+          if (switchToFallbackModel()) {
+            console.log(`Model error detected, switching to: ${getCurrentModelName()}`);
+            break; // Break inner retry loop, continue with new model
+          }
+        }
+
+        if (isRetryableError(error) && attempt < MAX_RETRIES - 1) {
+          const delay = INITIAL_RETRY_DELAY * Math.pow(2, attempt);
+          console.log(`Retrying stream in ${delay}ms...`);
+          await sleep(delay);
+          collectedText = '';
           continue;
         }
-      }
 
-      // If we yielded at least something, consider it a success
-      if (hasYielded) {
-        return;
-      }
-
-      // No content yielded, might need to retry
-      throw new Error('No content received from stream');
-    } catch (error) {
-      lastError = error instanceof Error ? error : new Error(String(error));
-      console.error(`Stream attempt ${attempt + 1}/${MAX_RETRIES} failed:`, lastError.message);
-
-      if (isRetryableError(error) && attempt < MAX_RETRIES - 1) {
-        const delay = INITIAL_RETRY_DELAY * Math.pow(2, attempt);
-        console.log(`Retrying stream in ${delay}ms...`);
-        await sleep(delay);
-      } else if (!isRetryableError(error)) {
-        // For non-retryable errors, try falling back to non-streaming
-        console.log('Falling back to non-streaming API...');
+        // Try non-streaming fallback
         try {
-          const result = await model.generateContent(safePrompt);
+          const result = await currentModel.generateContent(safePrompt);
           const text = result.response.text();
           if (text) {
             yield text;
             return;
           }
         } catch (fallbackError) {
-          console.error('Fallback also failed:', fallbackError);
+          console.error('Non-streaming fallback failed:', fallbackError);
+          if (shouldSwitchModel(fallbackError) && switchToFallbackModel()) {
+            break;
+          }
         }
-        throw error;
+
+        if (collectedText) {
+          return;
+        }
+
+        if (attempt >= MAX_RETRIES - 1) {
+          // Try switching model before giving up
+          if (switchToFallbackModel()) {
+            break;
+          }
+          throw new Error(`Stream failed after ${MAX_RETRIES} retries: ${lastError?.message}`);
+        }
       }
     }
   }
 
-  throw new Error(`Stream failed after ${MAX_RETRIES} retries: ${lastError?.message}`);
+  throw new Error(`Stream failed with all models: ${lastError?.message}`);
 }
