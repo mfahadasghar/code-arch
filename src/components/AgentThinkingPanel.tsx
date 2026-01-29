@@ -63,25 +63,33 @@ const AGENT_CONFIG: Record<string, AgentConfig> = {
     borderColor: 'border-purple-500/30',
     description: 'Renaming variables semantically',
   },
-  simplifier: {
-    name: 'Simplifier',
-    icon: '🧹',
-    color: 'text-orange-400',
-    bgColor: 'bg-orange-500/10',
-    borderColor: 'border-orange-500/30',
-    description: 'Simplifying control flow',
+  tester: {
+    name: 'Tester',
+    icon: '🧪',
+    color: 'text-amber-400',
+    bgColor: 'bg-amber-500/10',
+    borderColor: 'border-amber-500/30',
+    description: 'Generating test cases',
   },
-  documenter: {
-    name: 'Documenter',
-    icon: '📚',
-    color: 'text-cyan-400',
-    bgColor: 'bg-cyan-500/10',
-    borderColor: 'border-cyan-500/30',
-    description: 'Adding documentation',
+  executor: {
+    name: 'Executor',
+    icon: '⚡',
+    color: 'text-emerald-400',
+    bgColor: 'bg-emerald-500/10',
+    borderColor: 'border-emerald-500/30',
+    description: 'Verifying behavior',
+  },
+  corrector: {
+    name: 'Corrector',
+    icon: '🔄',
+    color: 'text-rose-400',
+    bgColor: 'bg-rose-500/10',
+    borderColor: 'border-rose-500/30',
+    description: 'Self-correcting code',
   },
 };
 
-const AGENT_ORDER = ['formatter', 'detective', 'decoder', 'renamer', 'simplifier', 'documenter'];
+const AGENT_ORDER = ['formatter', 'detective', 'decoder', 'renamer', 'tester', 'executor', 'corrector'];
 
 interface ParsedThinking {
   sections: { title: string; content: string; type: 'observation' | 'analysis' | 'action' | 'finding' }[];
@@ -151,6 +159,24 @@ interface ParsedResult {
   documentation?: { target: string; type: string; description: string }[];
   summary?: string;
   raw: string;
+  // Tester agent results
+  testCases?: { id: string; name: string; description: string; input: string }[];
+  coverage?: { functions: string[]; branches: string[]; edgeCases: string[] };
+  // Executor agent results
+  comparison?: {
+    behaviorMatch: boolean;
+    differences: string[];
+    confidenceScore: number;
+    originalResult?: { success: boolean; output: string[]; executionTime: number };
+    deobfuscatedResult?: { success: boolean; output: string[]; executionTime: number };
+  };
+  testResults?: { testCase: { name: string }; passed: boolean; mismatch?: { description: string } }[];
+  verified?: boolean;
+  recommendations?: string[];
+  // Corrector agent results
+  correctedCode?: string;
+  changesApplied?: string[];
+  confidence?: number;
 }
 
 function parseResultContent(content: string): ParsedResult {
@@ -716,6 +742,233 @@ function ResultBlock({ result, agent }: { result: ParsedResult; agent: string })
               <span>✓</span>
               Documentation added to code
             </p>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // Tester results
+  if (agent === 'tester' && result.testCases && result.testCases.length > 0) {
+    return (
+      <div className="space-y-4">
+        <div>
+          <h4 className="text-xs font-semibold text-gray-400 uppercase tracking-wide mb-2">
+            Generated Test Cases ({result.testCases.length})
+          </h4>
+          <div className="space-y-2 max-h-[300px] overflow-y-auto">
+            {result.testCases.map((test, i) => (
+              <div key={i} className="bg-gray-800/50 rounded-lg p-3 border border-gray-700/50">
+                <div className="flex items-center gap-2 mb-1">
+                  <span className="text-amber-400">🧪</span>
+                  <span className="font-medium text-sm text-white">{test.name}</span>
+                </div>
+                <p className="text-xs text-gray-400 mb-2">{test.description}</p>
+                <pre className="text-xs bg-gray-900/50 p-2 rounded text-gray-300 overflow-x-auto">
+                  {test.input}
+                </pre>
+              </div>
+            ))}
+          </div>
+        </div>
+        {result.coverage && (
+          <div className="grid grid-cols-3 gap-2">
+            <div className="bg-gray-800/50 rounded-lg p-2 border border-gray-700/50">
+              <span className="text-xs text-gray-500">Functions</span>
+              <p className="text-sm text-white">{result.coverage.functions?.length || 0}</p>
+            </div>
+            <div className="bg-gray-800/50 rounded-lg p-2 border border-gray-700/50">
+              <span className="text-xs text-gray-500">Branches</span>
+              <p className="text-sm text-white">{result.coverage.branches?.length || 0}</p>
+            </div>
+            <div className="bg-gray-800/50 rounded-lg p-2 border border-gray-700/50">
+              <span className="text-xs text-gray-500">Edge Cases</span>
+              <p className="text-sm text-white">{result.coverage.edgeCases?.length || 0}</p>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // Executor results
+  if (agent === 'executor') {
+    const comparison = result.comparison;
+    const verified = result.verified;
+
+    return (
+      <div className="space-y-4">
+        {/* Verification Status */}
+        <div className={`p-4 rounded-lg border ${
+          verified
+            ? 'bg-emerald-500/10 border-emerald-500/30'
+            : comparison?.behaviorMatch
+              ? 'bg-yellow-500/10 border-yellow-500/30'
+              : 'bg-red-500/10 border-red-500/30'
+        }`}>
+          <div className="flex items-center gap-2">
+            <span className="text-xl">{verified ? '✅' : comparison?.behaviorMatch ? '⚠️' : '❌'}</span>
+            <span className={`font-medium ${
+              verified ? 'text-emerald-300' : comparison?.behaviorMatch ? 'text-yellow-300' : 'text-red-300'
+            }`}>
+              {result.summary || (verified ? 'Behavior Verified' : 'Verification Issues Detected')}
+            </span>
+            {comparison?.confidenceScore !== undefined && (
+              <span className="ml-auto text-sm opacity-80">
+                Confidence: {comparison.confidenceScore}%
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* Execution Comparison */}
+        {comparison?.originalResult && comparison?.deobfuscatedResult && (
+          <div className="grid grid-cols-2 gap-3">
+            <div className="bg-gray-800/50 rounded-lg p-3 border border-gray-700/50">
+              <div className="flex items-center gap-2 mb-2">
+                <span className="text-amber-400">Original</span>
+                <span className={`ml-auto text-xs px-2 py-0.5 rounded ${
+                  comparison.originalResult.success ? 'bg-emerald-500/20 text-emerald-300' : 'bg-red-500/20 text-red-300'
+                }`}>
+                  {comparison.originalResult.success ? 'Success' : 'Error'}
+                </span>
+              </div>
+              <div className="text-xs text-gray-400">
+                {comparison.originalResult.output.length > 0 ? (
+                  <pre className="bg-gray-900/50 p-2 rounded overflow-x-auto max-h-24">
+                    {comparison.originalResult.output.join('\n')}
+                  </pre>
+                ) : (
+                  <span className="italic">No output</span>
+                )}
+              </div>
+              <div className="text-xs text-gray-500 mt-1">
+                {comparison.originalResult.executionTime}ms
+              </div>
+            </div>
+            <div className="bg-gray-800/50 rounded-lg p-3 border border-gray-700/50">
+              <div className="flex items-center gap-2 mb-2">
+                <span className="text-blue-400">Deobfuscated</span>
+                <span className={`ml-auto text-xs px-2 py-0.5 rounded ${
+                  comparison.deobfuscatedResult.success ? 'bg-emerald-500/20 text-emerald-300' : 'bg-red-500/20 text-red-300'
+                }`}>
+                  {comparison.deobfuscatedResult.success ? 'Success' : 'Error'}
+                </span>
+              </div>
+              <div className="text-xs text-gray-400">
+                {comparison.deobfuscatedResult.output.length > 0 ? (
+                  <pre className="bg-gray-900/50 p-2 rounded overflow-x-auto max-h-24">
+                    {comparison.deobfuscatedResult.output.join('\n')}
+                  </pre>
+                ) : (
+                  <span className="italic">No output</span>
+                )}
+              </div>
+              <div className="text-xs text-gray-500 mt-1">
+                {comparison.deobfuscatedResult.executionTime}ms
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Differences */}
+        {comparison?.differences && comparison.differences.length > 0 && (
+          <div className="bg-yellow-500/10 rounded-lg p-3 border border-yellow-500/30">
+            <h4 className="text-yellow-400 font-medium mb-2 flex items-center gap-2">
+              <span>⚠️</span> Differences Found
+            </h4>
+            <ul className="space-y-1 text-xs text-yellow-200/80">
+              {comparison.differences.map((diff, i) => (
+                <li key={i} className="flex items-start gap-2">
+                  <span className="text-yellow-400 mt-0.5">•</span>
+                  <span className="font-mono">{diff}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {/* Test Results Summary */}
+        {result.testResults && result.testResults.length > 0 && (
+          <div>
+            <h4 className="text-xs font-semibold text-gray-400 uppercase tracking-wide mb-2">
+              Test Results ({result.testResults.filter(t => t.passed).length}/{result.testResults.length} passed)
+            </h4>
+            <div className="space-y-1">
+              {result.testResults.map((test, i) => (
+                <div key={i} className="flex items-center gap-2 text-sm">
+                  <span className={test.passed ? 'text-emerald-400' : 'text-red-400'}>
+                    {test.passed ? '✓' : '✗'}
+                  </span>
+                  <span className="text-gray-300">{test.testCase.name}</span>
+                  {test.mismatch && (
+                    <span className="text-xs text-red-400/70 ml-auto">{test.mismatch.description}</span>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Recommendations */}
+        {result.recommendations && result.recommendations.length > 0 && (
+          <div className="bg-blue-500/10 rounded-lg p-3 border border-blue-500/30">
+            <h4 className="text-blue-400 font-medium mb-2">Recommendations</h4>
+            <ul className="space-y-1 text-xs text-blue-200/80">
+              {result.recommendations.map((rec, i) => (
+                <li key={i} className="flex items-start gap-2">
+                  <span className="text-blue-400">→</span>
+                  <span>{rec}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // Corrector results
+  if (agent === 'corrector') {
+    return (
+      <div className="space-y-4">
+        {/* Correction Summary */}
+        <div className={`p-4 rounded-lg border ${
+          result.confidence && result.confidence >= 80
+            ? 'bg-emerald-500/10 border-emerald-500/30'
+            : result.confidence && result.confidence >= 50
+              ? 'bg-yellow-500/10 border-yellow-500/30'
+              : 'bg-red-500/10 border-red-500/30'
+        }`}>
+          <div className="flex items-center gap-2">
+            <span className="text-xl">🔄</span>
+            <span className="font-medium text-white">Code Corrected</span>
+            {result.confidence !== undefined && (
+              <span className={`ml-auto px-2 py-0.5 rounded text-xs ${
+                result.confidence >= 80 ? 'bg-emerald-500/20 text-emerald-300' :
+                result.confidence >= 50 ? 'bg-yellow-500/20 text-yellow-300' :
+                'bg-red-500/20 text-red-300'
+              }`}>
+                {result.confidence}% confidence
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* Changes Applied */}
+        {result.changesApplied && result.changesApplied.length > 0 && (
+          <div>
+            <h4 className="text-xs font-semibold text-gray-400 uppercase tracking-wide mb-2">
+              Changes Applied ({result.changesApplied.length})
+            </h4>
+            <div className="space-y-1">
+              {result.changesApplied.map((change, i) => (
+                <div key={i} className="flex items-start gap-2 text-sm">
+                  <span className="text-rose-400">•</span>
+                  <span className="text-gray-300">{change}</span>
+                </div>
+              ))}
+            </div>
           </div>
         )}
       </div>

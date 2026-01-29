@@ -1,59 +1,63 @@
 # CodeArchaeologist
 
-AI-powered JavaScript deobfuscator that transforms minified and obfuscated code into clean, readable, and documented source code using Gemini 3.
+AI-powered JavaScript deobfuscator that transforms obfuscated code into clean, readable source code using Gemini, with autonomous verification to prove correctness.
 
 ## Features
 
-- **Multi-Agent AI Pipeline** - Five specialized AI agents work together to analyze, decode, rename, simplify, and document code
-- **Real-time Thinking Visualization** - Watch the AI reason through obfuscation patterns with live streaming
+- **Multi-Agent AI Pipeline** - Specialized AI agents analyze, decode, and rename obfuscated code
+- **Autonomous Verification** - Automatically verifies deobfuscated code behaves identically to original
+- **Browser Verification** - Optional Puppeteer-based verification for accurate browser API testing
+- **Self-Correction Loop** - Automatically fixes issues when verification fails (up to 3 attempts)
+- **Real-time Thinking Visualization** - Watch the AI reason through obfuscation patterns live
 - **Smart Chunking** - Handles large files by intelligently splitting code while maintaining context
-- **Model Fallback** - Automatic failover from Gemini 3 Flash to Gemma 3 for reliability
-- **Side-by-Side Diff View** - Compare original and deobfuscated code with syntax highlighting
-- **One-Click Copy & Download** - Export cleaned code instantly
 
 ## Tech Stack
 
 - **Frontend**: Next.js 14, React, Tailwind CSS
 - **Code Editor**: Monaco Editor
-- **AI Backend**: Google Gemini 3 Flash API (with Gemma 3 fallback)
+- **AI Backend**: Google Gemini API
+- **Verification**: Node.js VM sandbox + Puppeteer (optional)
 - **Formatting**: Prettier
-- **Deployment**: Vercel
 
 ## How It Works
 
 ```
-┌─────────────────────────────────────────────────────────────────────────┐
-│                        CodeArchaeologist Pipeline                        │
-├─────────────────────────────────────────────────────────────────────────┤
-│                                                                         │
-│   ┌──────────┐    ┌──────────┐    ┌──────────┐    ┌──────────────┐     │
-│   │ Prettier │ -> │ Detective│ -> │ Decoder  │ -> │   Renamer    │     │
-│   │ Format   │    │ Patterns │    │ Strings  │    │ Identifiers  │     │
-│   └──────────┘    └──────────┘    └──────────┘    └──────────────┘     │
-│                                                          │              │
-│                                                          v              │
-│                   ┌──────────────┐    ┌──────────────────┐             │
-│                   │  Documenter  │ <- │    Simplifier    │             │
-│                   │  Add JSDoc   │    │  Control Flow    │             │
-│                   └──────────────┘    └──────────────────┘             │
-│                          │                                              │
-│                          v                                              │
-│                   ┌──────────────┐                                      │
-│                   │ Clean Code   │                                      │
-│                   └──────────────┘                                      │
-│                                                                         │
-└─────────────────────────────────────────────────────────────────────────┘
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                        CodeArchaeologist Pipeline                            │
+├─────────────────────────────────────────────────────────────────────────────┤
+│                                                                             │
+│   ┌──────────┐    ┌──────────┐    ┌──────────┐    ┌──────────┐            │
+│   │ Formatter│ -> │ Detective│ -> │ Decoder  │ -> │ Renamer  │            │
+│   │  Format  │    │ Patterns │    │ Strings  │    │ Variables│            │
+│   └──────────┘    └──────────┘    └──────────┘    └────┬─────┘            │
+│                                                        │                   │
+│                                                        v                   │
+│   ┌─────────────────────────────────────────────────────────────────────┐ │
+│   │                    VERIFICATION (Optional)                           │ │
+│   │  ┌────────┐    ┌──────────┐    ┌───────────┐                        │ │
+│   │  │ Tester │ -> │ Executor │ -> │ Corrector │ (if needed)            │ │
+│   │  │  Tests │    │  Verify  │    │   Fix     │                        │ │
+│   │  └────────┘    └──────────┘    └───────────┘                        │ │
+│   └─────────────────────────────────────────────────────────────────────┘ │
+│                                                                             │
+└─────────────────────────────────────────────────────────────────────────────┘
 ```
 
-### Agent Descriptions
+### Core Agents
 
 | Agent | Purpose |
 |-------|---------|
-| **Detective** | Analyzes obfuscation patterns, identifies encoding techniques, and creates a deobfuscation strategy |
-| **Decoder** | Decodes hex strings, unicode escapes, Base64, and other encoded content |
-| **Renamer** | Renames cryptic variables (`_0x1a2b`) to semantic names based on usage context |
-| **Simplifier** | Simplifies control flow, removes dead code, and cleans up obfuscation artifacts |
-| **Documenter** | Adds JSDoc comments and inline documentation to explain the code |
+| **Detective** | Analyzes obfuscation patterns and creates a deobfuscation strategy |
+| **Decoder** | Decodes hex strings, unicode escapes, Base64, and other encodings |
+| **Renamer** | Renames cryptic variables (`_0x1a2b`) to semantic names based on usage |
+
+### Verification Agents (Optional)
+
+| Agent | Purpose |
+|-------|---------|
+| **Tester** | Generates test cases from deobfuscated code |
+| **Executor** | Runs both versions in sandbox and compares behavior |
+| **Corrector** | Fixes deobfuscated code if verification fails |
 
 ## Getting Started
 
@@ -62,6 +66,7 @@ AI-powered JavaScript deobfuscator that transforms minified and obfuscated code 
 - Node.js 18+
 - npm or yarn
 - Google AI Studio API Key ([Get one here](https://aistudio.google.com/apikey))
+- Chrome/Chromium (optional, for browser verification)
 
 ### Installation
 
@@ -97,40 +102,42 @@ npm run dev
 
 | Variable | Description | Required |
 |----------|-------------|----------|
-| `GEMINI_API_KEY` | Google AI Studio API key for Gemini 3 | Yes |
-
-## Deployment
-
-### Deploy to Vercel
-
-[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https://github.com/yourusername/CodeArchaeologist&env=GEMINI_API_KEY)
-
-Or deploy manually:
-
-```bash
-npm install -g vercel
-vercel
-```
-
-Set `GEMINI_API_KEY` in your Vercel project's environment variables.
+| `GEMINI_API_KEY` | Google AI Studio API key | Yes |
+| `BROWSERLESS_URL` | Browserless.io endpoint for cloud browser verification | No |
 
 ## Usage
 
-1. **Paste Code** - Paste obfuscated JavaScript into the left editor panel
-2. **Click Deobfuscate** - Watch the AI agents analyze and transform the code
-3. **View Results** - See the cleaned code in the right panel with diff highlighting
-4. **Export** - Copy or download the deobfuscated code
+1. **Paste Code** - Paste obfuscated JavaScript into the editor
+2. **Enable Verification** (optional) - Toggle to verify behavior matches
+3. **Enable Browser Verification** (optional) - Use real Chrome for verification
+4. **Click Deobfuscate** - Watch the AI agents transform the code
+5. **View Results** - See clean code with verification status
+6. **Export** - Copy or download the deobfuscated code
 
-## AI Model Configuration
+## Verification System
 
-CodeArchaeologist uses a dual-model architecture for reliability:
+The verification system ensures deobfuscated code behaves identically to the original:
 
-| Priority | Model | Description |
-|----------|-------|-------------|
-| Primary | `gemini-3-flash-preview` | Gemini 3 Flash - Fast, capable, latest features |
-| Fallback | `gemma-3-27b-it` | Gemma 3 27B - Open model backup |
+### How It Works
 
-The system automatically switches to the fallback model if the primary is unavailable or rate-limited.
+1. **Test Generation** - AI generates test cases from the deobfuscated code
+2. **Sandbox Execution** - Both versions run in isolated Node.js VM
+3. **Behavior Comparison** - Outputs, return values, and errors are compared
+4. **Self-Correction** - If mismatch detected, AI fixes the code (up to 3 attempts)
+
+### Verification Modes
+
+| Mode | Description |
+|------|-------------|
+| **VM Sandbox** | Fast, runs in Node.js VM with browser API shims |
+| **Browser (Puppeteer)** | Accurate, runs in real Chrome for full browser API support |
+
+### Confidence Scoring
+
+- **100%** - Identical outputs
+- **90%+** - High confidence match
+- **85%+** - Verified (minor differences tolerated)
+- **<85%** - May need manual review
 
 ## Project Structure
 
@@ -139,51 +146,35 @@ CodeArchaeologist/
 ├── src/
 │   ├── app/
 │   │   ├── page.tsx                 # Main UI
-│   │   ├── layout.tsx               # App layout
 │   │   └── api/
 │   │       └── deobfuscate/
 │   │           └── route.ts         # Streaming API endpoint
 │   ├── components/
-│   │   ├── CodeEditor.tsx           # Monaco editor wrapper
 │   │   ├── AgentThinkingPanel.tsx   # AI thinking visualization
-│   │   └── ...
+│   │   ├── VerificationBadge.tsx    # Verification status badge
+│   │   └── ExecutionPanel.tsx       # Execution comparison view
 │   └── lib/
 │       ├── gemini.ts                # Gemini API client
-│       ├── chunker.ts               # Code chunking logic
-│       ├── prettier.ts              # Code formatting
-│       └── agents/
-│           ├── detective.ts         # Pattern detection
-│           ├── decoder.ts           # String decoding
-│           ├── renamer.ts           # Identifier renaming
-│           ├── simplifier.ts        # Code simplification
-│           ├── documenter.ts        # Documentation
-│           ├── combined.ts          # Chunk processing
-│           └── context-extractor.ts # Context extraction
-├── public/
-├── package.json
+│       ├── agents/
+│       │   ├── detective.ts         # Pattern detection
+│       │   ├── decoder.ts           # String decoding
+│       │   ├── renamer.ts           # Identifier renaming
+│       │   ├── tester.ts            # Test generation
+│       │   ├── executor.ts          # Behavior verification
+│       │   └── corrector.ts         # Self-correction
+│       └── sandbox/
+│           ├── executor.ts          # VM sandbox execution
+│           ├── browser-executor.ts  # Puppeteer execution
+│           └── types.ts             # Execution types
 └── README.md
 ```
 
-## Gemini 3 Integration
-
-CodeArchaeologist leverages **Gemini 3 Flash** as its primary AI backbone to transform obfuscated JavaScript into human-readable code through a sophisticated multi-agent pipeline.
-
-**Key Gemini 3 Features Used:**
-
-1. **Streaming Content Generation** - Real-time token streaming enables a "thinking" visualization where users watch the AI reason through obfuscation patterns in real-time.
-
-2. **Structured Output Generation** - Each agent produces structured JSON responses, allowing precise parsing of analysis results, renamed identifiers, and documented code.
-
-3. **Large Context Window** - Gemini 3's extended context handles complex obfuscated files by processing code chunks while maintaining awareness of global variables and patterns.
-
-4. **Multi-turn Reasoning** - The pipeline passes context between agents, enabling collaborative analysis across the deobfuscation stages.
-
 ## Limitations
 
-- Currently supports JavaScript only (TypeScript support planned)
-- Very large files (>50K tokens) may require multiple processing passes
-- Some highly sophisticated obfuscation patterns may require manual review
-- API rate limits may affect processing speed for large files
+- JavaScript only (TypeScript support planned)
+- Large files (>50K tokens) may need multiple passes
+- Some sophisticated obfuscation may need manual review
+- Browser verification requires Chrome/Chromium installed
 
 ## Contributing
 
@@ -195,9 +186,9 @@ MIT License - see [LICENSE](LICENSE) for details.
 
 ## Acknowledgments
 
-- Built with [Gemini 3](https://ai.google.dev/) by Google
+- Built with [Gemini](https://ai.google.dev/) by Google
 - Code editing powered by [Monaco Editor](https://microsoft.github.io/monaco-editor/)
-- Styled with [Tailwind CSS](https://tailwindcss.com/)
+- Browser automation by [Puppeteer](https://pptr.dev/)
 
 ---
 

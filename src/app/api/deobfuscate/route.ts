@@ -5,9 +5,11 @@ import { extractContext, CodeContext } from '@/lib/agents/context-extractor';
 import { detectPatterns, DetectiveResult } from '@/lib/agents/detective';
 import { decodeStrings } from '@/lib/agents/decoder';
 import { renameIdentifiers } from '@/lib/agents/renamer';
-import { simplifyCode } from '@/lib/agents/simplifier';
-import { documentCode } from '@/lib/agents/documenter';
+import { generateTestCases, TesterResult } from '@/lib/agents/tester';
+import { executeAndCompare, ExecutorResult } from '@/lib/agents/executor';
+import { correctWithFeedback, generateFeedback } from '@/lib/agents/corrector';
 import { formatCode } from '@/lib/prettier';
+import { TestCase, CorrectionAttempt, VerificationReport } from '@/types';
 
 export const maxDuration = 300; // Allow up to 5 minutes for large files with chunking
 
@@ -41,9 +43,12 @@ async function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+// Maximum self-correction attempts
+const MAX_CORRECTION_ATTEMPTS = 3;
+
 export async function POST(request: NextRequest) {
   try {
-    const { code } = await request.json();
+    const { code, enableVerification = false, useBrowserVerification = false } = await request.json();
 
     if (!code || typeof code !== 'string') {
       return new Response(JSON.stringify({ error: 'Code is required' }), {
@@ -297,41 +302,150 @@ export async function POST(request: NextRequest) {
             }
             controller.enqueue(encoder.encode(createMessage('renamer', 'complete', 'Identifier renaming complete')));
 
-            // Delay to show results before next agent
-            await delay(AGENT_RESULT_DELAY_MS);
+            // Final code is the renamed code (simplifier and documenter removed for efficiency)
+            let finalCode = renamedCode;
 
-            // Agent 4: Simplifier
-            controller.enqueue(encoder.encode(createMessage('simplifier', 'start', 'Simplifying control flow...')));
+            // Verification result tracking
+            let verificationReport: VerificationReport | null = null;
+            let verificationStatus: 'skipped' | 'verified' | 'partial' | 'failed' = 'skipped';
 
-            let simplifiedCode = renamedCode;
-            for await (const chunk of simplifyCode(renamedCode, detectiveResult)) {
-              if (chunk.type === 'thinking') {
-                controller.enqueue(encoder.encode(createMessage('simplifier', 'thinking', chunk.content)));
-              } else if (chunk.type === 'result') {
-                const result = JSON.parse(chunk.content);
-                simplifiedCode = result.simplifiedCode || simplifiedCode;
-                controller.enqueue(encoder.encode(createMessage('simplifier', 'result', chunk.content)));
+            // ============================================
+            // ACTION ERA: VERIFICATION LOOP (if enabled)
+            // ============================================
+            if (enableVerification) {
+              await delay(AGENT_RESULT_DELAY_MS);
+
+              // Agent 6: Tester - Generate test cases from DEOBFUSCATED code
+              // Important: Generate tests from finalCode (deobfuscated) so tests use the renamed function names
+              controller.enqueue(encoder.encode(createMessage('tester', 'start', 'Generating test cases from deobfuscated code...')));
+
+              let testerResult: TesterResult | null = null;
+              let testCases: TestCase[] = [];
+
+              for await (const chunk of generateTestCases(finalCode)) {
+                if (chunk.type === 'thinking') {
+                  controller.enqueue(encoder.encode(createMessage('tester', 'thinking', chunk.content)));
+                } else if (chunk.type === 'result') {
+                  testerResult = JSON.parse(chunk.content);
+                  testCases = testerResult?.testCases || [];
+                  controller.enqueue(encoder.encode(createMessage('tester', 'result', chunk.content)));
+                }
+              }
+              controller.enqueue(encoder.encode(createMessage('tester', 'complete',
+                `Generated ${testCases.length} test case(s)`)));
+
+              await delay(AGENT_RESULT_DELAY_MS);
+
+              // Agent 7: Executor - Verify behavior
+              const verificationMode = useBrowserVerification ? 'browser (Puppeteer)' : 'VM sandbox';
+              controller.enqueue(encoder.encode(createMessage('executor', 'start', `Verifying behavioral equivalence using ${verificationMode}...`)));
+
+              let executorResult: ExecutorResult | null = null;
+              let currentCode = finalCode;
+              const correctionAttempts: CorrectionAttempt[] = [];
+              let attempt = 0;
+              let verified = false;
+
+              // Self-correction loop
+              while (!verified && attempt < MAX_CORRECTION_ATTEMPTS) {
+                // Run executor (with optional browser verification)
+                for await (const chunk of executeAndCompare(formattedCode, currentCode, testCases, { useBrowser: useBrowserVerification })) {
+                  if (chunk.type === 'thinking') {
+                    controller.enqueue(encoder.encode(createMessage('executor', 'thinking', chunk.content)));
+                  } else if (chunk.type === 'result') {
+                    executorResult = JSON.parse(chunk.content);
+                    controller.enqueue(encoder.encode(createMessage('executor', 'result', chunk.content)));
+                  }
+                }
+
+                if (executorResult?.verified) {
+                  verified = true;
+                  controller.enqueue(encoder.encode(createMessage('executor', 'complete',
+                    `Behavior verified with ${executorResult.comparison.confidenceScore}% confidence`)));
+                } else if (attempt < MAX_CORRECTION_ATTEMPTS - 1 && executorResult) {
+                  // Need correction
+                  controller.enqueue(encoder.encode(createMessage('executor', 'complete',
+                    `Verification failed (attempt ${attempt + 1}/${MAX_CORRECTION_ATTEMPTS}). Starting correction...`)));
+
+                  await delay(AGENT_RESULT_DELAY_MS);
+
+                  // Agent 8: Corrector - Self-correction
+                  controller.enqueue(encoder.encode(createMessage('corrector', 'start',
+                    `Correction attempt ${attempt + 1}/${MAX_CORRECTION_ATTEMPTS}...`)));
+
+                  const feedback = generateFeedback(
+                    attempt + 1,
+                    executorResult.comparison.differences,
+                    executorResult.comparison.originalResult.output,
+                    executorResult.comparison.deobfuscatedResult.output
+                  );
+
+                  let correctorResult = null;
+                  for await (const chunk of correctWithFeedback(formattedCode, currentCode, feedback)) {
+                    if (chunk.type === 'thinking') {
+                      controller.enqueue(encoder.encode(createMessage('corrector', 'thinking', chunk.content)));
+                    } else if (chunk.type === 'result') {
+                      correctorResult = JSON.parse(chunk.content);
+                      controller.enqueue(encoder.encode(createMessage('corrector', 'result', chunk.content)));
+                    }
+                  }
+
+                  if (correctorResult?.correctedCode) {
+                    // Store correction attempt
+                    correctionAttempts.push({
+                      attemptNumber: attempt + 1,
+                      feedback,
+                      previousCode: currentCode,
+                      correctedCode: correctorResult.correctedCode,
+                      behaviorComparison: executorResult.comparison,
+                      timestamp: Date.now(),
+                    });
+
+                    currentCode = correctorResult.correctedCode;
+                    finalCode = currentCode; // Update final code with correction
+
+                    controller.enqueue(encoder.encode(createMessage('corrector', 'complete',
+                      `Applied ${correctorResult.changesApplied?.length || 0} correction(s)`)));
+                  } else {
+                    controller.enqueue(encoder.encode(createMessage('corrector', 'complete',
+                      'Correction failed - keeping previous code')));
+                  }
+
+                  await delay(AGENT_RESULT_DELAY_MS);
+                } else {
+                  // Max attempts reached or no executor result
+                  controller.enqueue(encoder.encode(createMessage('executor', 'complete',
+                    `Verification incomplete after ${attempt + 1} attempt(s)`)));
+                }
+
+                attempt++;
+              }
+
+              // Build verification report
+              verificationReport = {
+                verified,
+                attempts: correctionAttempts,
+                finalComparison: executorResult?.comparison || {
+                  originalResult: { success: false, output: [], executionTime: 0 },
+                  deobfuscatedResult: { success: false, output: [], executionTime: 0 },
+                  behaviorMatch: false,
+                  differences: ['Verification not completed'],
+                  confidenceScore: 0,
+                },
+                testResults: executorResult?.testResults || [],
+                summary: executorResult?.summary || 'Verification not completed',
+                recommendations: executorResult?.recommendations || [],
+              };
+
+              // Determine verification status
+              if (verified) {
+                verificationStatus = 'verified';
+              } else if (verificationReport.finalComparison.confidenceScore >= 70) {
+                verificationStatus = 'partial';
+              } else {
+                verificationStatus = 'failed';
               }
             }
-            controller.enqueue(encoder.encode(createMessage('simplifier', 'complete', 'Code simplification complete')));
-
-            // Delay to show results before next agent
-            await delay(AGENT_RESULT_DELAY_MS);
-
-            // Agent 5: Documenter
-            controller.enqueue(encoder.encode(createMessage('documenter', 'start', 'Adding documentation...')));
-
-            let finalCode = simplifiedCode;
-            for await (const chunk of documentCode(simplifiedCode)) {
-              if (chunk.type === 'thinking') {
-                controller.enqueue(encoder.encode(createMessage('documenter', 'thinking', chunk.content)));
-              } else if (chunk.type === 'result') {
-                const result = JSON.parse(chunk.content);
-                finalCode = result.documentedCode || finalCode;
-                controller.enqueue(encoder.encode(createMessage('documenter', 'result', chunk.content)));
-              }
-            }
-            controller.enqueue(encoder.encode(createMessage('documenter', 'complete', 'Documentation complete')));
 
             // Final result
             controller.enqueue(encoder.encode(createMessage('pipeline', 'complete', JSON.stringify({
@@ -341,7 +455,12 @@ export async function POST(request: NextRequest) {
               finalCode,
               detectiveResult,
               chunked: false,
-              totalChunks: 1
+              totalChunks: 1,
+              // Verification results (if enabled)
+              verification: enableVerification ? {
+                status: verificationStatus,
+                report: verificationReport,
+              } : null,
             }))));
           }
 

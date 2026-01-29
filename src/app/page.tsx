@@ -3,7 +3,9 @@
 import { useState, useCallback, useEffect } from 'react';
 import dynamic from 'next/dynamic';
 import AgentThinkingPanel, { AgentMessage } from '@/components/AgentThinkingPanel';
-import { AnalysisResult } from '@/types';
+import { VerificationBadge } from '@/components/VerificationBadge';
+import { ExecutionPanel } from '@/components/ExecutionPanel';
+import { AnalysisResult, VerificationStatus, VerificationReport } from '@/types';
 
 const MonacoEditor = dynamic(() => import('@monaco-editor/react'), {
   ssr: false,
@@ -73,6 +75,12 @@ export default function Home() {
   const [analysis, setAnalysis] = useState<AnalysisResult | null>(null);
   const [processingMessage, setProcessingMessage] = useState(PROCESSING_MESSAGES[0]);
   const [dots, setDots] = useState('');
+  // Verification state
+  const [enableVerification, setEnableVerification] = useState(false);
+  const [useBrowserVerification, setUseBrowserVerification] = useState(false);
+  const [verificationStatus, setVerificationStatus] = useState<VerificationStatus>('skipped');
+  const [verificationReport, setVerificationReport] = useState<VerificationReport | null>(null);
+  const [showExecution, setShowExecution] = useState(false);
 
   // Animate processing message and dots
   useEffect(() => {
@@ -114,6 +122,9 @@ export default function Home() {
     setError('');
     setShowAnalysis(false);
     setAnalysis(null);
+    setVerificationStatus('skipped');
+    setVerificationReport(null);
+    setShowExecution(false);
   }, []);
 
   const handleDeobfuscate = useCallback(async () => {
@@ -123,11 +134,13 @@ export default function Home() {
       setAppState('processing');
       setAgentMessages([]);
       setError('');
+      setVerificationStatus(enableVerification ? 'running' : 'skipped');
+      setVerificationReport(null);
 
       const response = await fetch('/api/deobfuscate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code: inputCode }),
+        body: JSON.stringify({ code: inputCode, enableVerification, useBrowserVerification }),
       });
 
       if (!response.ok) {
@@ -191,6 +204,14 @@ export default function Home() {
                     });
                   }
 
+                  // Handle verification results
+                  if (result.verification) {
+                    setVerificationStatus(result.verification.status as VerificationStatus);
+                    setVerificationReport(result.verification.report);
+                  } else {
+                    setVerificationStatus('skipped');
+                  }
+
                   setAppState('complete');
                 }
 
@@ -211,7 +232,7 @@ export default function Home() {
       setError(err instanceof Error ? err.message : 'An error occurred');
       setAppState('input');
     }
-  }, [inputCode]);
+  }, [inputCode, enableVerification, useBrowserVerification]);
 
   const [copied, setCopied] = useState(false);
 
@@ -259,21 +280,18 @@ export default function Home() {
         {/* Header */}
         <header className="border-b border-white/10 backdrop-blur-xl bg-black/20">
           <div className="max-w-7xl mx-auto px-6 py-5 flex items-center justify-between">
-            <div className="flex items-center gap-4">
-              <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-blue-500 to-purple-600 flex items-center justify-center text-2xl shadow-lg shadow-purple-500/25">
-                🏛️
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-lg bg-white/10 flex items-center justify-center text-xl border border-white/20">
+                {"</>"}
               </div>
-              <div>
-                <h1 className="text-2xl font-bold bg-gradient-to-r from-blue-400 via-purple-400 to-pink-400 bg-clip-text text-transparent">
-                  CodeArchaeologist
-                </h1>
-                <p className="text-sm text-gray-400">Multi-Agent JavaScript Deobfuscator</p>
-              </div>
+              <h1 className="text-xl font-semibold text-white">
+                CodeArchaeologist
+              </h1>
             </div>
             <div className="flex items-center gap-3">
               <div className="px-4 py-2 rounded-full bg-gradient-to-r from-blue-500/10 to-purple-500/10 border border-white/10">
                 <span className="text-sm text-gray-300">Powered by </span>
-                <span className="text-sm font-semibold bg-gradient-to-r from-blue-400 to-purple-400 bg-clip-text text-transparent">Gemma 3</span>
+                <span className="text-sm font-semibold bg-gradient-to-r from-blue-400 to-purple-400 bg-clip-text text-transparent">Gemini</span>
               </div>
             </div>
           </div>
@@ -331,19 +349,80 @@ export default function Home() {
                 </div>
 
                 {/* Action Buttons */}
-                <div className="mt-6 flex flex-col sm:flex-row items-center justify-center gap-4">
-                  <button
-                    onClick={handleDeobfuscate}
-                    disabled={!inputCode.trim()}
-                    className="group relative px-8 py-4 rounded-xl font-semibold text-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed"
-                  >
-                    <div className="absolute inset-0 bg-gradient-to-r from-blue-500 via-purple-500 to-pink-500 rounded-xl" />
-                    <div className="absolute inset-0 bg-gradient-to-r from-blue-500 via-purple-500 to-pink-500 rounded-xl blur-lg opacity-50 group-hover:opacity-75 transition-opacity" />
-                    <span className="relative flex items-center gap-2 text-white">
-                      <span>🔓</span>
-                      <span>Deobfuscate Code</span>
-                    </span>
-                  </button>
+                <div className="mt-6 flex flex-col items-center gap-4">
+                  {/* Verification Toggle */}
+                  <div className="flex flex-wrap items-center justify-center gap-3 px-4 py-2 rounded-xl bg-gray-800/50 border border-gray-700/50">
+                    <label className="flex items-center gap-3 cursor-pointer">
+                      <div className="relative">
+                        <input
+                          type="checkbox"
+                          checked={enableVerification}
+                          onChange={(e) => setEnableVerification(e.target.checked)}
+                          className="sr-only"
+                        />
+                        <div className={`w-11 h-6 rounded-full transition-colors ${
+                          enableVerification ? 'bg-emerald-500' : 'bg-gray-600'
+                        }`}>
+                          <div className={`absolute w-5 h-5 rounded-full bg-white top-0.5 transition-transform ${
+                            enableVerification ? 'translate-x-[22px]' : 'translate-x-0.5'
+                          }`} />
+                        </div>
+                      </div>
+                      <span className="text-sm text-gray-300">Enable Verification</span>
+                      <span className="text-xs text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/30">
+                        Action Era
+                      </span>
+                    </label>
+                    <div className="text-xs text-gray-500 max-w-xs">
+                      Run tests to verify behavior matches original code
+                    </div>
+                  </div>
+
+                  {/* Browser Verification Toggle (only shown when verification is enabled) */}
+                  {enableVerification && (
+                    <div className="flex items-center gap-3 px-4 py-2 rounded-xl bg-gray-800/50 border border-gray-700/50">
+                      <label className="flex items-center gap-3 cursor-pointer">
+                        <div className="relative">
+                          <input
+                            type="checkbox"
+                            checked={useBrowserVerification}
+                            onChange={(e) => setUseBrowserVerification(e.target.checked)}
+                            className="sr-only"
+                          />
+                          <div className={`w-11 h-6 rounded-full transition-colors ${
+                            useBrowserVerification ? 'bg-blue-500' : 'bg-gray-600'
+                          }`}>
+                            <div className={`absolute w-5 h-5 rounded-full bg-white top-0.5 transition-transform ${
+                              useBrowserVerification ? 'translate-x-[22px]' : 'translate-x-0.5'
+                            }`} />
+                          </div>
+                        </div>
+                        <span className="text-sm text-gray-300">Browser Verification</span>
+                        <span className="text-xs text-blue-400 bg-blue-500/10 px-2 py-0.5 rounded-full border border-blue-500/30">
+                          Puppeteer
+                        </span>
+                      </label>
+                      <div className="text-xs text-gray-500 max-w-xs">
+                        Use real Chrome browser for more accurate verification
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex flex-col sm:flex-row items-center justify-center gap-4">
+                    <button
+                      onClick={handleDeobfuscate}
+                      disabled={!inputCode.trim()}
+                      className="group relative px-8 py-4 rounded-xl font-semibold text-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      <div className="absolute inset-0 bg-gradient-to-r from-blue-500 via-purple-500 to-pink-500 rounded-xl" />
+                      <div className="absolute inset-0 bg-gradient-to-r from-blue-500 via-purple-500 to-pink-500 rounded-xl blur-lg opacity-50 group-hover:opacity-75 transition-opacity" />
+                      <span className="relative flex items-center gap-2 text-white">
+                        <span>🔓</span>
+                        <span>Deobfuscate Code</span>
+                        {enableVerification && <span className="text-emerald-300">+ Verify</span>}
+                      </span>
+                    </button>
+                  </div>
                 </div>
 
                 {/* Sample Loader */}
@@ -415,9 +494,18 @@ export default function Home() {
               <div className="max-w-6xl mx-auto w-full flex-1 flex flex-col overflow-hidden">
                 {/* Success Header with Stats */}
                 <div className="text-center mb-4 flex-shrink-0">
-                  <div className="inline-flex items-center gap-3 px-6 py-3 rounded-full bg-green-500/10 border border-green-500/30 mb-4">
-                    <span className="text-green-400 text-xl">✓</span>
-                    <span className="text-green-300 font-medium">Deobfuscation Complete</span>
+                  <div className="flex items-center justify-center gap-3 mb-4">
+                    <div className="inline-flex items-center gap-3 px-6 py-3 rounded-full bg-green-500/10 border border-green-500/30">
+                      <span className="text-green-400 text-xl">✓</span>
+                      <span className="text-green-300 font-medium">Deobfuscation Complete</span>
+                    </div>
+                    {verificationStatus !== 'skipped' && (
+                      <VerificationBadge
+                        status={verificationStatus}
+                        confidenceScore={verificationReport?.finalComparison?.confidenceScore}
+                        attempts={verificationReport?.attempts?.length}
+                      />
+                    )}
                   </div>
 
                   {/* Stats */}
@@ -475,6 +563,18 @@ export default function Home() {
                     <div className="px-4 py-3 border-b border-white/10 flex items-center justify-between bg-black/20 flex-shrink-0">
                       <span className="text-sm font-medium text-gray-300">Deobfuscated Code</span>
                       <div className="flex items-center gap-2">
+                        {verificationStatus !== 'skipped' && verificationReport && (
+                          <button
+                            onClick={() => setShowExecution(!showExecution)}
+                            className={`px-4 py-1.5 rounded-lg text-sm transition-all ${
+                              showExecution
+                                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                                : 'bg-white/5 text-gray-400 hover:text-white border border-white/10'
+                            }`}
+                          >
+                            ⚡ Execution
+                          </button>
+                        )}
                         <button
                           onClick={() => setShowAnalysis(!showAnalysis)}
                           className={`px-4 py-1.5 rounded-lg text-sm transition-all ${
@@ -506,7 +606,7 @@ export default function Home() {
 
                     <div className="flex-1 flex overflow-hidden">
                       {/* Code Editor */}
-                      <div className={`${showAnalysis ? 'w-2/3' : 'w-full'} transition-all overflow-hidden`}>
+                      <div className={`${(showAnalysis || showExecution) ? 'w-2/3' : 'w-full'} transition-all overflow-hidden`}>
                         <MonacoEditor
                           height="calc(100vh - 280px)"
                           language="javascript"
@@ -524,8 +624,61 @@ export default function Home() {
                         />
                       </div>
 
+                      {/* Execution Panel */}
+                      {showExecution && verificationReport && (
+                        <div className="w-1/3 border-l border-white/10 p-4 overflow-y-auto bg-black/20" style={{ maxHeight: 'calc(100vh - 280px)' }}>
+                          <h3 className="text-sm font-semibold text-emerald-400 mb-3 flex items-center gap-2">
+                            <span>⚡</span> Execution Verification
+                          </h3>
+                          <ExecutionPanel
+                            comparison={verificationReport.finalComparison}
+                            testResults={verificationReport.testResults}
+                          />
+
+                          {/* Correction Attempts */}
+                          {verificationReport.attempts && verificationReport.attempts.length > 0 && (
+                            <div className="mt-4">
+                              <h4 className="text-xs font-medium text-gray-400 mb-2">Correction Attempts ({verificationReport.attempts.length})</h4>
+                              <div className="space-y-2">
+                                {verificationReport.attempts.map((attempt, i) => (
+                                  <div key={i} className="p-2 rounded-lg bg-rose-500/10 border border-rose-500/20 text-xs">
+                                    <div className="flex items-center gap-2 text-rose-300 mb-1">
+                                      <span>🔄</span>
+                                      <span>Attempt {attempt.attemptNumber}</span>
+                                      <span className="ml-auto text-gray-500">
+                                        {attempt.behaviorComparison.confidenceScore}%
+                                      </span>
+                                    </div>
+                                    <div className="text-gray-400 text-xs">
+                                      {attempt.behaviorComparison.differences.slice(0, 2).map((d, j) => (
+                                        <div key={j} className="truncate">• {d}</div>
+                                      ))}
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Recommendations */}
+                          {verificationReport.recommendations && verificationReport.recommendations.length > 0 && (
+                            <div className="mt-4 p-3 rounded-lg bg-blue-500/10 border border-blue-500/20">
+                              <h4 className="text-xs font-medium text-blue-400 mb-2">Recommendations</h4>
+                              <ul className="space-y-1">
+                                {verificationReport.recommendations.map((rec, i) => (
+                                  <li key={i} className="text-xs text-blue-200/80 flex items-start gap-2">
+                                    <span className="text-blue-400">→</span>
+                                    <span>{rec}</span>
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
                       {/* Analysis Panel */}
-                      {showAnalysis && analysis && (
+                      {showAnalysis && analysis && !showExecution && (
                         <div className="w-1/3 border-l border-white/10 p-4 overflow-y-auto bg-black/20" style={{ maxHeight: 'calc(100vh - 280px)' }}>
                           <h3 className="text-sm font-semibold text-purple-400 mb-3 flex items-center gap-2">
                             <span>📊</span> Analysis Report
