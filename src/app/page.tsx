@@ -5,6 +5,7 @@ import dynamic from 'next/dynamic';
 import AgentThinkingPanel, { AgentMessage } from '@/components/AgentThinkingPanel';
 import { VerificationBadge } from '@/components/VerificationBadge';
 import { ExecutionPanel } from '@/components/ExecutionPanel';
+import { VoiceExplanation } from '@/components/VoiceExplanation';
 import { AnalysisResult, VerificationStatus, VerificationReport } from '@/types';
 
 const MonacoEditor = dynamic(() => import('@monaco-editor/react'), {
@@ -601,6 +602,7 @@ export default function Home() {
                         >
                           💾 Export
                         </button>
+                        <VoiceExplanation code={deobfuscatedCode} />
                       </div>
                     </div>
 

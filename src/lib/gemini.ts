@@ -327,6 +327,146 @@ export function getCurrentModelName(): string {
   return PRIMARY_MODEL;
 }
 
+// ============================================================================
+// THOUGHT SIGNATURES - Multi-turn conversation with reasoning continuity
+// ============================================================================
+
+export interface ChatMessage {
+  role: 'user' | 'model';
+  content: string;
+  thoughtSignature?: string;
+}
+
+export interface ChatSession {
+  history: ChatMessage[];
+  lastThoughtSignature?: string;
+}
+
+/**
+ * Create a new chat session for multi-turn conversations with thought signatures
+ * Thought signatures maintain reasoning continuity across multiple turns
+ */
+export function createChatSession(): ChatSession {
+  return {
+    history: [],
+    lastThoughtSignature: undefined,
+  };
+}
+
+/**
+ * Send a message in a chat session, maintaining thought signatures
+ * This enables Gemini 3 to maintain its chain of reasoning across turns
+ */
+export async function* chatWithThoughtSignatures(
+  session: ChatSession,
+  message: string,
+  thinkingLevel: ThinkingLevel = 'high'
+): AsyncGenerator<{ type: 'thought' | 'content' | 'signature'; text: string }, string, unknown> {
+  const client = getGeminiClient();
+  const currentModel = PRIMARY_MODEL;
+
+  // Build conversation history for the API
+  const contents: Array<{ role: string; parts: Array<{ text: string; thoughtSignature?: string }> }> = [];
+
+  // Add history with thought signatures preserved
+  for (const msg of session.history) {
+    const parts: Array<{ text: string; thoughtSignature?: string }> = [{ text: msg.content }];
+    if (msg.thoughtSignature) {
+      parts[0].thoughtSignature = msg.thoughtSignature;
+    }
+    contents.push({
+      role: msg.role === 'user' ? 'user' : 'model',
+      parts,
+    });
+  }
+
+  // Add new user message
+  contents.push({
+    role: 'user',
+    parts: [{ text: message }],
+  });
+
+  console.log(`Chat with thought signatures - Turn ${session.history.length / 2 + 1}, thinking: ${thinkingLevel}`);
+
+  try {
+    const response = await client.models.generateContentStream({
+      model: currentModel,
+      contents,
+      config: supportsThinking(currentModel) ? {
+        thinkingConfig: {
+          thinkingLevel: toSdkThinkingLevel(thinkingLevel),
+          includeThoughts: true,
+        },
+      } : undefined,
+    });
+
+    let fullResponse = '';
+    let capturedSignature: string | undefined;
+
+    for await (const chunk of response) {
+      const candidate = chunk.candidates?.[0];
+      if (candidate?.content?.parts) {
+        for (const part of candidate.content.parts) {
+          // Capture thought signature if present
+          const partWithSig = part as { text?: string; thought?: boolean; thoughtSignature?: string };
+
+          if (partWithSig.thoughtSignature) {
+            capturedSignature = partWithSig.thoughtSignature;
+            yield { type: 'signature', text: partWithSig.thoughtSignature };
+          }
+
+          if (partWithSig.text) {
+            fullResponse += partWithSig.text;
+            const isThought = partWithSig.thought === true;
+            yield {
+              type: isThought ? 'thought' : 'content',
+              text: partWithSig.text,
+            };
+          }
+        }
+      }
+    }
+
+    // Update session history with the new exchange
+    session.history.push({
+      role: 'user',
+      content: message,
+    });
+
+    session.history.push({
+      role: 'model',
+      content: fullResponse,
+      thoughtSignature: capturedSignature,
+    });
+
+    // Store last signature for continuity
+    if (capturedSignature) {
+      session.lastThoughtSignature = capturedSignature;
+      console.log('Captured thought signature for reasoning continuity');
+    }
+
+    return fullResponse;
+  } catch (error) {
+    console.error('Chat with thought signatures failed:', error);
+    throw error;
+  }
+}
+
+/**
+ * Get session info for debugging/display
+ */
+export function getSessionInfo(session: ChatSession): {
+  turns: number;
+  hasThoughtSignature: boolean;
+  historyLength: number;
+} {
+  return {
+    turns: Math.floor(session.history.length / 2),
+    hasThoughtSignature: !!session.lastThoughtSignature,
+    historyLength: session.history.length,
+  };
+}
+
 /**
  * Check if input is within token limits
  */
@@ -339,4 +479,120 @@ export function isWithinTokenLimit(text: string): boolean {
  */
 export function getTokenEstimate(text: string): number {
   return estimateTokens(text);
+}
+
+// ============================================================================
+// TEXT-TO-SPEECH - Voice explanation using Gemini TTS
+// ============================================================================
+
+const TTS_MODEL = 'gemini-2.5-flash-preview-tts';
+
+// Available voices for TTS
+export const TTS_VOICES = [
+  'Kore', 'Puck', 'Charon', 'Fenrir', 'Aoede',
+  'Leda', 'Orus', 'Zephyr', 'Nova', 'Stella'
+] as const;
+
+export type TTSVoice = typeof TTS_VOICES[number];
+
+export interface TTSResult {
+  audioData: string; // Base64 PCM audio data
+  mimeType: string;
+}
+
+/**
+ * Generate speech from text using Gemini TTS
+ * Returns base64-encoded PCM audio data
+ */
+export async function generateSpeech(
+  text: string,
+  voice: TTSVoice = 'Kore'
+): Promise<TTSResult> {
+  const client = getGeminiClient();
+
+  // Truncate text if too long for TTS
+  const maxChars = 5000; // TTS has lower limits than text generation
+  const safeText = text.length > maxChars
+    ? text.substring(0, maxChars) + '...'
+    : text;
+
+  console.log(`Generating speech with voice: ${voice}, text length: ${safeText.length}`);
+
+  let lastError: Error | null = null;
+
+  for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
+    try {
+      const response = await client.models.generateContent({
+        model: TTS_MODEL,
+        contents: [{ parts: [{ text: safeText }] }],
+        config: {
+          responseModalities: ['AUDIO'],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: { voiceName: voice },
+            },
+          },
+        },
+      });
+
+      const candidate = response.candidates?.[0];
+      const part = candidate?.content?.parts?.[0];
+
+      if (part && 'inlineData' in part && part.inlineData) {
+        return {
+          audioData: part.inlineData.data || '',
+          mimeType: part.inlineData.mimeType || 'audio/L16;rate=24000',
+        };
+      }
+
+      throw new Error('No audio data in response');
+    } catch (error) {
+      lastError = error instanceof Error ? error : new Error(String(error));
+      console.error(`TTS attempt ${attempt + 1}/${MAX_RETRIES} failed:`, lastError.message);
+
+      if (isRetryableError(error) && attempt < MAX_RETRIES - 1) {
+        const delay = INITIAL_RETRY_DELAY * Math.pow(2, attempt);
+        console.log(`Retrying TTS in ${delay}ms...`);
+        await sleep(delay);
+      }
+    }
+  }
+
+  throw new Error(`TTS failed after ${MAX_RETRIES} retries: ${lastError?.message}`);
+}
+
+/**
+ * Generate a code explanation and convert to speech
+ * First generates text explanation, then converts to audio
+ */
+export async function explainCodeWithVoice(
+  code: string,
+  voice: TTSVoice = 'Kore'
+): Promise<{ explanation: string; audio: TTSResult }> {
+  // First, generate a spoken-friendly explanation
+  const explanationPrompt = `You are explaining deobfuscated JavaScript code to a developer via voice.
+
+Create a CONCISE spoken explanation (2-3 sentences max) that:
+1. Describes what the code does in plain English
+2. Mentions the main functions or logic
+3. Is natural for text-to-speech (avoid special characters, code syntax)
+
+Keep it under 200 words. Speak naturally as if explaining to a colleague.
+
+Code to explain:
+\`\`\`javascript
+${code.substring(0, 3000)}
+\`\`\`
+
+Provide only the explanation, no preamble.`;
+
+  const { answer } = await generateContent(explanationPrompt, 'low');
+  const explanation = answer.trim();
+
+  console.log('Generated explanation for TTS:', explanation.substring(0, 100) + '...');
+
+  // Generate speech from the explanation
+  const audio = await generateSpeech(explanation, voice);
+
+  return { explanation, audio };
 }

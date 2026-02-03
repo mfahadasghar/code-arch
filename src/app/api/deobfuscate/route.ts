@@ -7,7 +7,12 @@ import { decodeStrings } from '@/lib/agents/decoder';
 import { renameIdentifiers } from '@/lib/agents/renamer';
 import { generateTestCases, TesterResult } from '@/lib/agents/tester';
 import { executeAndCompare, ExecutorResult } from '@/lib/agents/executor';
-import { correctWithFeedback, generateFeedback } from '@/lib/agents/corrector';
+import {
+  correctWithThoughtSignatures,
+  createCorrectionSession,
+  clearCorrectionSession,
+  generateFeedback
+} from '@/lib/agents/corrector';
 import { formatCode } from '@/lib/prettier';
 import { TestCase, CorrectionAttempt, VerificationReport } from '@/types';
 
@@ -345,7 +350,12 @@ export async function POST(request: NextRequest) {
               let attempt = 0;
               let verified = false;
 
-              // Self-correction loop
+              // Create correction session for thought signature continuity
+              const correctionSessionId = createCorrectionSession();
+              controller.enqueue(encoder.encode(createMessage('corrector', 'thinking',
+                'Initialized thought signature session for reasoning continuity across correction attempts')));
+
+              // Self-correction loop with thought signatures
               while (!verified && attempt < MAX_CORRECTION_ATTEMPTS) {
                 // Run executor (with optional browser verification)
                 for await (const chunk of executeAndCompare(formattedCode, currentCode, testCases, { useBrowser: useBrowserVerification })) {
@@ -364,13 +374,13 @@ export async function POST(request: NextRequest) {
                 } else if (attempt < MAX_CORRECTION_ATTEMPTS - 1 && executorResult) {
                   // Need correction
                   controller.enqueue(encoder.encode(createMessage('executor', 'complete',
-                    `Verification failed (attempt ${attempt + 1}/${MAX_CORRECTION_ATTEMPTS}). Starting correction...`)));
+                    `Verification failed (attempt ${attempt + 1}/${MAX_CORRECTION_ATTEMPTS}). Starting correction with thought signatures...`)));
 
                   await delay(AGENT_RESULT_DELAY_MS);
 
-                  // Agent 8: Corrector - Self-correction
+                  // Agent 8: Corrector - Self-correction with THOUGHT SIGNATURES
                   controller.enqueue(encoder.encode(createMessage('corrector', 'start',
-                    `Correction attempt ${attempt + 1}/${MAX_CORRECTION_ATTEMPTS}...`)));
+                    `Correction attempt ${attempt + 1}/${MAX_CORRECTION_ATTEMPTS} (using thought signatures for reasoning continuity)...`)));
 
                   const feedback = generateFeedback(
                     attempt + 1,
@@ -380,9 +390,20 @@ export async function POST(request: NextRequest) {
                   );
 
                   let correctorResult = null;
-                  for await (const chunk of correctWithFeedback(formattedCode, currentCode, feedback)) {
+                  // Use thought signatures for multi-turn correction
+                  for await (const chunk of correctWithThoughtSignatures(
+                    correctionSessionId,
+                    attempt + 1,
+                    formattedCode,
+                    currentCode,
+                    feedback
+                  )) {
                     if (chunk.type === 'thinking') {
                       controller.enqueue(encoder.encode(createMessage('corrector', 'thinking', chunk.content)));
+                    } else if (chunk.type === 'signature') {
+                      // Notify UI that thought signature was captured
+                      controller.enqueue(encoder.encode(createMessage('corrector', 'thinking',
+                        '[Thought signature captured - reasoning will continue in next attempt]')));
                     } else if (chunk.type === 'result') {
                       correctorResult = JSON.parse(chunk.content);
                       controller.enqueue(encoder.encode(createMessage('corrector', 'result', chunk.content)));
@@ -403,8 +424,11 @@ export async function POST(request: NextRequest) {
                     currentCode = correctorResult.correctedCode;
                     finalCode = currentCode; // Update final code with correction
 
+                    const signatureStatus = correctorResult.usedThoughtSignatures
+                      ? ' (thought signature preserved)'
+                      : '';
                     controller.enqueue(encoder.encode(createMessage('corrector', 'complete',
-                      `Applied ${correctorResult.changesApplied?.length || 0} correction(s)`)));
+                      `Applied ${correctorResult.changesApplied?.length || 0} correction(s)${signatureStatus}`)));
                   } else {
                     controller.enqueue(encoder.encode(createMessage('corrector', 'complete',
                       'Correction failed - keeping previous code')));
@@ -419,6 +443,9 @@ export async function POST(request: NextRequest) {
 
                 attempt++;
               }
+
+              // Clean up correction session
+              clearCorrectionSession(correctionSessionId);
 
               // Build verification report
               verificationReport = {

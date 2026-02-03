@@ -14,7 +14,11 @@ CodeArchaeologist leverages Google Gemini 3's advanced capabilities through a mu
 
 **Autonomous Verification Loop:** The system embodies the "Action Era" by autonomously verifying deobfuscation accuracy. The Tester agent generates test cases, the Executor compares behavior between original and deobfuscated code using VM sandboxing, and the Corrector self-fixes mismatches up to three times—all without human intervention.
 
+**Thought Signatures:** The Corrector agent uses Gemini 3's Thought Signatures to maintain reasoning continuity across multiple correction attempts. Each correction builds upon the AI's previous analysis, enabling more effective debugging as the model learns from failed attempts.
+
 **Real-time Thinking:** Users watch AI reasoning unfold in real-time through streaming, making the deobfuscation process transparent and educational.
+
+**Voice Explanation (TTS):** After deobfuscation, users can click "Explain" to hear an AI-generated voice explanation of what the code does. This uses Gemini's native Text-to-Speech capabilities with multiple voice options, making the tool accessible and educational.
 
 ---
 
@@ -43,8 +47,8 @@ flowchart TB
         I -->|Yes| J[Tester Agent<br/>thinking: MEDIUM]
         J --> K[Executor Agent<br/>VM Sandbox]
         K --> L{Behavior<br/>Match?}
-        L -->|No| M[Corrector Agent<br/>thinking: HIGH]
-        M -->|retry up to 3x| K
+        L -->|No| M[Corrector Agent<br/>thinking: HIGH<br/>+ Thought Signatures]
+        M -->|retry up to 3x<br/>with reasoning continuity| K
         L -->|Yes| N[Verified Output]
         I -->|No| O[Unverified Output]
     end
@@ -52,6 +56,7 @@ flowchart TB
     subgraph Output
         N --> P[Clean Code + Confidence Score]
         O --> P
+        P --> Q[Voice Explanation<br/>Gemini TTS]
     end
 ```
 
@@ -75,16 +80,17 @@ flowchart TB
 - **Gemini 3 Thinking Levels** - Configurable reasoning depth per agent for optimal results
 - **1M Token Context** - Process entire codebases in a single pass (up to ~900k tokens)
 - **Autonomous Verification** - Automatically verifies deobfuscated code behaves identically to original
-- **Self-Correction Loop** - Automatically fixes issues when verification fails (up to 3 attempts)
+- **Self-Correction Loop** - Automatically fixes issues when verification fails (up to 3 attempts) with Thought Signatures for reasoning continuity
 - **Real-time Thinking Visualization** - Watch the AI reason through obfuscation patterns live
 - **Smart Chunking** - Handles massive files by intelligently splitting code while maintaining context
 - **Browser Verification** - Optional Puppeteer-based verification for accurate browser API testing
+- **Voice Explanation** - AI-generated voice narration explaining what the deobfuscated code does (Gemini TTS)
 
 ## Tech Stack
 
 - **Frontend**: Next.js 14, React, Tailwind CSS
 - **Code Editor**: Monaco Editor
-- **AI Backend**: Google Gemini 3 Flash (with Gemini 2.5 fallback)
+- **AI Backend**: Google Gemini 3 Flash (with Gemini 2.5 fallback), Gemini TTS
 - **Verification**: Node.js VM sandbox + Puppeteer (optional)
 - **Formatting**: Prettier
 
