@@ -1,4 +1,5 @@
 // Tester Agent - AI-powered test case generation
+// Uses Gemini 3's 'medium' thinking level for balanced test generation
 import { streamContent } from '../gemini';
 import { TestCase } from '../sandbox';
 
@@ -76,7 +77,8 @@ export async function* generateTestCases(
   let thinkingContent = '';
   let thinkingComplete = false;
 
-  for await (const chunk of streamContent(prompt)) {
+  // Use 'medium' thinking for balanced test case generation
+  for await (const chunk of streamContent(prompt, 'medium')) {
     fullResponse += chunk;
 
     if (fullResponse.includes('<thinking>') && !thinkingComplete) {

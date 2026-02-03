@@ -1,3 +1,4 @@
+// Uses Gemini 3's 'low' thinking level for straightforward string decoding
 import { streamContent } from '../gemini';
 import { DetectiveResult } from './detective';
 
@@ -71,7 +72,8 @@ export async function* decodeStrings(
   let thinkingContent = '';
   let thinkingComplete = false;
 
-  for await (const chunk of streamContent(prompt)) {
+  // Use 'low' thinking for straightforward string decoding
+  for await (const chunk of streamContent(prompt, 'low')) {
     fullResponse += chunk;
 
     if (fullResponse.includes('<thinking>') && !thinkingComplete) {

@@ -1,3 +1,4 @@
+// Uses Gemini 3's 'high' thinking level for comprehensive codebase analysis
 import { streamContent } from '../gemini';
 
 export interface CodeContext {
@@ -77,8 +78,9 @@ Analyze this code and extract context:
 {CODE}
 \`\`\``;
 
-// For very large files, we analyze just the first portion to stay within token limits
-const MAX_ANALYSIS_LENGTH = 15000; // ~3750 tokens
+// Gemini 3 supports 1M tokens - we can analyze much larger portions
+// For context extraction, we analyze a significant portion for better understanding
+const MAX_ANALYSIS_LENGTH = 400000; // ~100k tokens - leverage Gemini 3's large context
 
 export async function* extractContext(
   code: string
@@ -94,7 +96,8 @@ export async function* extractContext(
   let thinkingContent = '';
   let thinkingComplete = false;
 
-  for await (const chunk of streamContent(prompt)) {
+  // Use 'high' thinking for comprehensive codebase structure analysis
+  for await (const chunk of streamContent(prompt, 'high')) {
     fullResponse += chunk;
 
     if (fullResponse.includes('<thinking>') && !thinkingComplete) {

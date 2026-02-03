@@ -1,71 +1,60 @@
-import { GoogleGenerativeAI, GenerativeModel } from '@google/generative-ai';
+import { GoogleGenAI, ThinkingLevel as GeminiThinkingLevel } from '@google/genai';
 
-let genAI: GoogleGenerativeAI | null = null;
-let model: GenerativeModel | null = null;
-let currentModelIndex = 0;
+// Thinking levels for Gemini 3 (string type for our API)
+export type ThinkingLevel = 'minimal' | 'low' | 'medium' | 'high';
 
-// Primary: Gemini 3 Flash, Fallback: Gemma 3
-const MODELS = [
-  'gemini-3-flash-preview',  // Primary: Gemini 3 Flash (latest)
-  'gemma-3-27b-it',          // Fallback: Gemma 3 27B
-];
+// Map our string levels to SDK enum values
+function toSdkThinkingLevel(level: ThinkingLevel): GeminiThinkingLevel {
+  const mapping: Record<ThinkingLevel, GeminiThinkingLevel> = {
+    'minimal': GeminiThinkingLevel.MINIMAL,
+    'low': GeminiThinkingLevel.LOW,
+    'medium': GeminiThinkingLevel.MEDIUM,
+    'high': GeminiThinkingLevel.HIGH,
+  };
+  return mapping[level];
+}
+
+// Singleton client instance
+let ai: GoogleGenAI | null = null;
+
+// Model configuration
+const PRIMARY_MODEL = 'gemini-3-flash-preview';
+const FALLBACK_MODEL = 'gemini-2.5-flash'; // Gemma doesn't support thinking, use Gemini 2.5 as fallback
+
+// Track which models support thinking
+const THINKING_SUPPORTED_MODELS = ['gemini-3-flash-preview', 'gemini-3-pro-preview'];
 
 const MAX_RETRIES = 3;
-const INITIAL_RETRY_DELAY = 3000; // 3 seconds
+const INITIAL_RETRY_DELAY = 3000;
 
-// Max tokens we should send (rough estimate: 4 chars = 1 token)
-const MAX_INPUT_CHARS = 50000; // ~12500 tokens
+// Gemini 3 supports 1M tokens input - we use 900k to leave buffer
+const MAX_INPUT_TOKENS = 900000;
+const CHARS_PER_TOKEN = 4; // Rough estimate
 
-export function getGeminiClient(): GoogleGenerativeAI {
-  if (!genAI) {
+export function getGeminiClient(): GoogleGenAI {
+  if (!ai) {
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) {
       throw new Error('GEMINI_API_KEY environment variable is not set');
     }
-    genAI = new GoogleGenerativeAI(apiKey);
+    ai = new GoogleGenAI({ apiKey });
   }
-  return genAI;
+  return ai;
 }
 
-export function getModel(): GenerativeModel {
-  const modelName = MODELS[currentModelIndex];
-  const client = getGeminiClient();
-  model = client.getGenerativeModel({
-    model: modelName,
-    generationConfig: {
-      temperature: 0.7,
-      topP: 0.95,
-      topK: 40,
-      maxOutputTokens: 8192,
-    },
-  });
-  return model;
+function estimateTokens(text: string): number {
+  return Math.ceil(text.length / CHARS_PER_TOKEN);
 }
 
-export function getCurrentModelName(): string {
-  return MODELS[currentModelIndex];
-}
-
-function switchToFallbackModel(): boolean {
-  if (currentModelIndex < MODELS.length - 1) {
-    currentModelIndex++;
-    model = null;
-    console.log(`Switching to fallback model: ${MODELS[currentModelIndex]}`);
-    return true;
+function truncateIfNeeded(prompt: string): string {
+  const tokens = estimateTokens(prompt);
+  if (tokens <= MAX_INPUT_TOKENS) {
+    return prompt;
   }
-  return false;
-}
 
-function shouldSwitchModel(error: unknown): boolean {
-  if (error instanceof Error) {
-    const msg = error.message.toLowerCase();
-    return msg.includes('not found') ||
-           msg.includes('not supported') ||
-           msg.includes('invalid') ||
-           msg.includes('permission') ||
-           msg.includes('unavailable');
-  }
-  return false;
+  const maxChars = MAX_INPUT_TOKENS * CHARS_PER_TOKEN;
+  console.warn(`Prompt too long (~${tokens} tokens), truncating to ~${MAX_INPUT_TOKENS} tokens`);
+  return prompt.substring(0, maxChars) + '\n\n[... truncated due to length ...]';
 }
 
 async function sleep(ms: number): Promise<void> {
@@ -79,45 +68,109 @@ function isRetryableError(error: unknown): boolean {
            message.includes('quota') ||
            message.includes('rate limit') ||
            message.includes('too many requests') ||
-           message.includes('failed to parse stream') ||
            message.includes('fetch') ||
            message.includes('network') ||
            message.includes('timeout') ||
            message.includes('500') ||
            message.includes('503') ||
+           message.includes('overloaded') ||
            message.includes('internal');
   }
   return false;
 }
 
-function truncatePrompt(prompt: string): string {
-  if (prompt.length <= MAX_INPUT_CHARS) {
-    return prompt;
+function shouldTryFallback(error: unknown): boolean {
+  if (error instanceof Error) {
+    const msg = error.message.toLowerCase();
+    return msg.includes('not found') ||
+           msg.includes('not supported') ||
+           msg.includes('invalid') ||
+           msg.includes('permission') ||
+           msg.includes('unavailable') ||
+           msg.includes('overloaded') ||
+           msg.includes('503');
   }
-  console.warn(`Prompt too long (${prompt.length} chars), truncating to ${MAX_INPUT_CHARS} chars`);
-  return prompt.substring(0, MAX_INPUT_CHARS) + '\n\n[... truncated due to length ...]';
+  return false;
 }
 
-export async function generateContent(prompt: string): Promise<string> {
-  const model = getModel();
-  const safePrompt = truncatePrompt(prompt);
+function supportsThinking(model: string): boolean {
+  return THINKING_SUPPORTED_MODELS.some(m => model.includes(m.replace('-preview', '')));
+}
+
+// Build config based on model capabilities
+function buildConfig(model: string, thinkingLevel: ThinkingLevel) {
+  if (supportsThinking(model)) {
+    return {
+      thinkingConfig: {
+        thinkingLevel: toSdkThinkingLevel(thinkingLevel),
+        includeThoughts: true,
+      },
+    };
+  }
+  // No thinking config for models that don't support it
+  return undefined;
+}
+
+export interface StreamChunkWithThought {
+  type: 'thought' | 'content';
+  text: string;
+}
+
+/**
+ * Generate content with Gemini 3 thinking capabilities
+ */
+export async function generateContent(
+  prompt: string,
+  thinkingLevel: ThinkingLevel = 'medium'
+): Promise<{ thoughts: string[]; answer: string }> {
+  const client = getGeminiClient();
+  const safePrompt = truncateIfNeeded(prompt);
+
   let lastError: Error | null = null;
+  let currentModel = PRIMARY_MODEL;
 
   for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
     try {
-      const result = await model.generateContent(safePrompt);
-      const response = result.response;
-      return response.text();
+      console.log(`generateContent using model: ${currentModel}`);
+
+      const response = await client.models.generateContent({
+        model: currentModel,
+        contents: safePrompt,
+        config: buildConfig(currentModel, thinkingLevel),
+      });
+
+      const thoughts: string[] = [];
+      let answer = '';
+
+      // Extract thoughts and answer from response
+      const candidate = response.candidates?.[0];
+      if (candidate?.content?.parts) {
+        for (const part of candidate.content.parts) {
+          if (!part.text) continue;
+          if ((part as { thought?: boolean }).thought) {
+            thoughts.push(part.text);
+          } else {
+            answer += part.text;
+          }
+        }
+      }
+
+      return { thoughts, answer };
     } catch (error) {
       lastError = error instanceof Error ? error : new Error(String(error));
-      console.error(`Attempt ${attempt + 1}/${MAX_RETRIES} failed:`, lastError.message);
+      console.error(`Attempt ${attempt + 1}/${MAX_RETRIES} with ${currentModel} failed:`, lastError.message);
+
+      // Try fallback model for certain errors
+      if (shouldTryFallback(error) && currentModel === PRIMARY_MODEL) {
+        console.log(`Switching to fallback model: ${FALLBACK_MODEL}`);
+        currentModel = FALLBACK_MODEL;
+        continue;
+      }
 
       if (isRetryableError(error) && attempt < MAX_RETRIES - 1) {
         const delay = INITIAL_RETRY_DELAY * Math.pow(2, attempt);
         console.log(`Retrying in ${delay}ms...`);
         await sleep(delay);
-      } else if (!isRetryableError(error)) {
-        throw error;
       }
     }
   }
@@ -125,97 +178,165 @@ export async function generateContent(prompt: string): Promise<string> {
   throw new Error(`Failed after ${MAX_RETRIES} retries: ${lastError?.message}`);
 }
 
-export async function* streamContent(prompt: string): AsyncGenerator<string, void, unknown> {
-  const safePrompt = truncatePrompt(prompt);
+/**
+ * Stream content with real-time thinking visualization
+ * Yields both thought summaries and content chunks
+ */
+export async function* streamContent(
+  prompt: string,
+  thinkingLevel: ThinkingLevel = 'high'
+): AsyncGenerator<string, void, unknown> {
+  const client = getGeminiClient();
+  const safePrompt = truncateIfNeeded(prompt);
+
   let lastError: Error | null = null;
-  let collectedText = '';
+  let currentModel = PRIMARY_MODEL;
+  let usedFallback = false;
 
-  // Try with current model, then fallback if needed
-  for (let modelAttempt = 0; modelAttempt <= MODELS.length; modelAttempt++) {
-    const currentModel = getModel();
-    console.log(`Using model: ${getCurrentModelName()}`);
+  for (let attempt = 0; attempt < MAX_RETRIES * 2; attempt++) {
+    try {
+      console.log(`Using model: ${currentModel} with thinking level: ${supportsThinking(currentModel) ? thinkingLevel : 'N/A (not supported)'}`);
 
-    for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
-      try {
-        const result = await currentModel.generateContentStream(safePrompt);
-        let hasYielded = false;
+      const response = await client.models.generateContentStream({
+        model: currentModel,
+        contents: safePrompt,
+        config: buildConfig(currentModel, thinkingLevel),
+      });
 
-        try {
-          for await (const chunk of result.stream) {
-            try {
-              const text = chunk.text();
-              if (text) {
-                hasYielded = true;
-                collectedText += text;
-                yield text;
-              }
-            } catch (chunkError) {
-              console.warn('Error processing chunk:', chunkError);
-              continue;
+      let hasYielded = false;
+
+      for await (const chunk of response) {
+        const candidate = chunk.candidates?.[0];
+        if (candidate?.content?.parts) {
+          for (const part of candidate.content.parts) {
+            if (part.text) {
+              hasYielded = true;
+              yield part.text;
             }
           }
-        } catch (streamIterationError) {
-          console.warn('Stream iteration error:', streamIterationError);
-          if (hasYielded) {
-            return;
-          }
-          throw streamIterationError;
         }
+      }
 
-        if (hasYielded) {
+      if (hasYielded) {
+        return;
+      }
+
+      throw new Error('No content received from stream');
+    } catch (error) {
+      lastError = error instanceof Error ? error : new Error(String(error));
+      console.error(`Stream attempt ${attempt + 1} with ${currentModel} failed:`, lastError.message);
+
+      // Try fallback model for overload/unavailable errors
+      if (shouldTryFallback(error) && !usedFallback) {
+        console.log(`Switching to fallback model: ${FALLBACK_MODEL}`);
+        currentModel = FALLBACK_MODEL;
+        usedFallback = true;
+        continue;
+      }
+
+      if (isRetryableError(error) && attempt < MAX_RETRIES * 2 - 1) {
+        const delay = INITIAL_RETRY_DELAY * Math.pow(2, Math.min(attempt, 3));
+        console.log(`Retrying stream in ${delay}ms...`);
+        await sleep(delay);
+        continue;
+      }
+
+      // Try non-streaming fallback as last resort
+      try {
+        console.log('Trying non-streaming fallback...');
+        const result = await client.models.generateContent({
+          model: currentModel,
+          contents: safePrompt,
+          config: buildConfig(currentModel, thinkingLevel),
+        });
+
+        const candidate = result.candidates?.[0];
+        if (candidate?.content?.parts) {
+          for (const part of candidate.content.parts) {
+            if (part.text) {
+              yield part.text;
+            }
+          }
           return;
         }
+      } catch (fallbackError) {
+        console.error('Non-streaming fallback failed:', fallbackError);
 
-        throw new Error('No content received from stream');
-      } catch (error) {
-        lastError = error instanceof Error ? error : new Error(String(error));
-        console.error(`Stream attempt ${attempt + 1}/${MAX_RETRIES} with ${getCurrentModelName()} failed:`, lastError.message);
-
-        // Check if we should switch to fallback model
-        if (shouldSwitchModel(error)) {
-          if (switchToFallbackModel()) {
-            console.log(`Model error detected, switching to: ${getCurrentModelName()}`);
-            break; // Break inner retry loop, continue with new model
-          }
-        }
-
-        if (isRetryableError(error) && attempt < MAX_RETRIES - 1) {
-          const delay = INITIAL_RETRY_DELAY * Math.pow(2, attempt);
-          console.log(`Retrying stream in ${delay}ms...`);
-          await sleep(delay);
-          collectedText = '';
+        // If primary model failed, try fallback model
+        if (!usedFallback) {
+          console.log(`Switching to fallback model: ${FALLBACK_MODEL}`);
+          currentModel = FALLBACK_MODEL;
+          usedFallback = true;
           continue;
-        }
-
-        // Try non-streaming fallback
-        try {
-          const result = await currentModel.generateContent(safePrompt);
-          const text = result.response.text();
-          if (text) {
-            yield text;
-            return;
-          }
-        } catch (fallbackError) {
-          console.error('Non-streaming fallback failed:', fallbackError);
-          if (shouldSwitchModel(fallbackError) && switchToFallbackModel()) {
-            break;
-          }
-        }
-
-        if (collectedText) {
-          return;
-        }
-
-        if (attempt >= MAX_RETRIES - 1) {
-          // Try switching model before giving up
-          if (switchToFallbackModel()) {
-            break;
-          }
-          throw new Error(`Stream failed after ${MAX_RETRIES} retries: ${lastError?.message}`);
         }
       }
     }
   }
 
-  throw new Error(`Stream failed with all models: ${lastError?.message}`);
+  throw new Error(`Stream failed after all retries: ${lastError?.message}`);
+}
+
+/**
+ * Stream content with separate thought and content yields
+ * Use this for agents that want to display thinking separately
+ */
+export async function* streamContentWithThoughts(
+  prompt: string,
+  thinkingLevel: ThinkingLevel = 'high'
+): AsyncGenerator<StreamChunkWithThought, void, unknown> {
+  const client = getGeminiClient();
+  const safePrompt = truncateIfNeeded(prompt);
+
+  const currentModel = PRIMARY_MODEL;
+
+  try {
+    const response = await client.models.generateContentStream({
+      model: currentModel,
+      contents: safePrompt,
+      config: buildConfig(currentModel, thinkingLevel),
+    });
+
+    for await (const chunk of response) {
+      const candidate = chunk.candidates?.[0];
+      if (candidate?.content?.parts) {
+        for (const part of candidate.content.parts) {
+          if (part.text) {
+            const isThought = (part as { thought?: boolean }).thought === true;
+            yield {
+              type: isThought ? 'thought' : 'content',
+              text: part.text,
+            };
+          }
+        }
+      }
+    }
+  } catch (error) {
+    console.error('Stream with thoughts failed:', error);
+
+    // Fallback to regular streaming
+    for await (const text of streamContent(prompt, thinkingLevel)) {
+      yield { type: 'content', text };
+    }
+  }
+}
+
+/**
+ * Get current model name (for logging/display)
+ */
+export function getCurrentModelName(): string {
+  return PRIMARY_MODEL;
+}
+
+/**
+ * Check if input is within token limits
+ */
+export function isWithinTokenLimit(text: string): boolean {
+  return estimateTokens(text) <= MAX_INPUT_TOKENS;
+}
+
+/**
+ * Get estimated token count
+ */
+export function getTokenEstimate(text: string): number {
+  return estimateTokens(text);
 }

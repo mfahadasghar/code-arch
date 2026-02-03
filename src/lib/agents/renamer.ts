@@ -1,3 +1,4 @@
+// Uses Gemini 3's 'medium' thinking level for semantic understanding
 import { streamContent } from '../gemini';
 import { DetectiveResult } from './detective';
 
@@ -72,7 +73,8 @@ export async function* renameIdentifiers(
   let thinkingContent = '';
   let thinkingComplete = false;
 
-  for await (const chunk of streamContent(prompt)) {
+  // Use 'medium' thinking for semantic understanding of variable purposes
+  for await (const chunk of streamContent(prompt, 'medium')) {
     fullResponse += chunk;
 
     if (fullResponse.includes('<thinking>') && !thinkingComplete) {

@@ -1,4 +1,5 @@
 // Corrector Agent - Self-correction with feedback context
+// Uses Gemini 3's 'high' thinking level for complex debugging reasoning
 import { streamContent } from '../gemini';
 
 export interface CorrectorResult {
@@ -77,7 +78,8 @@ export async function* correctWithFeedback(
   let thinkingContent = '';
   let thinkingComplete = false;
 
-  for await (const chunk of streamContent(prompt)) {
+  // Use 'high' thinking level for complex debugging reasoning
+  for await (const chunk of streamContent(prompt, 'high')) {
     fullResponse += chunk;
 
     if (fullResponse.includes('<thinking>') && !thinkingComplete) {

@@ -1,5 +1,5 @@
 import { NextRequest } from 'next/server';
-import { chunkCode, mergeChunks, estimateTokens } from '@/lib/chunker';
+import { chunkCode, mergeChunks, estimateTokens, CHUNK_TOKEN_THRESHOLD } from '@/lib/chunker';
 import { deobfuscateChunk } from '@/lib/agents/combined';
 import { extractContext, CodeContext } from '@/lib/agents/context-extractor';
 import { detectPatterns, DetectiveResult } from '@/lib/agents/detective';
@@ -36,8 +36,7 @@ const CHUNK_DELAY_MS = 5000; // 5 seconds between chunks
 // Delay after each agent completes to show results
 const AGENT_RESULT_DELAY_MS = 2500; // 2.5 seconds to view results
 
-// Token threshold for switching to chunked mode
-const CHUNK_TOKEN_THRESHOLD = 8000;
+// CHUNK_TOKEN_THRESHOLD imported from chunker - now set to 200k tokens for Gemini 3's 1M context
 
 async function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));

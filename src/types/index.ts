@@ -1,5 +1,8 @@
 // TypeScript types for CodeArchaeologist
 
+// Gemini 3 Thinking Levels
+export type ThinkingLevel = 'minimal' | 'low' | 'medium' | 'high';
+
 export interface AnalysisResult {
   summary: string;
   architecture: {

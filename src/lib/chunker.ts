@@ -11,10 +11,14 @@ export interface CodeChunk {
   type: 'function' | 'class' | 'block' | 'partial';
 }
 
-// Target chunk size in characters (roughly 3-4k tokens)
-const TARGET_CHUNK_SIZE = 8000;
-const MAX_CHUNK_SIZE = 12000;
-const MIN_CHUNK_SIZE = 1000;
+// Gemini 3 supports 1M tokens - we can handle much larger chunks
+// Target chunk size in characters (roughly 50k tokens per chunk for very large files)
+const TARGET_CHUNK_SIZE = 200000;  // ~50k tokens
+const MAX_CHUNK_SIZE = 400000;     // ~100k tokens
+const MIN_CHUNK_SIZE = 4000;       // ~1k tokens
+
+// Threshold for when chunking is needed (leaving buffer for context + output)
+export const CHUNK_TOKEN_THRESHOLD = 200000; // ~200k tokens - only chunk truly massive files
 
 /**
  * Estimate token count (rough approximation: 1 token ≈ 4 characters)

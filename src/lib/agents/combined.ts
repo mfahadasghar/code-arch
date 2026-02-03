@@ -1,3 +1,4 @@
+// Uses Gemini 3's 'medium' thinking level for balanced speed/quality
 import { streamContent } from '../gemini';
 import { CodeContext, createContextPrompt } from './context-extractor';
 
@@ -120,7 +121,8 @@ export async function* deobfuscateChunk(
     content: JSON.stringify({ chunkId, totalChunks, status: 'processing' })
   };
 
-  for await (const chunk of streamContent(prompt)) {
+  // Use 'medium' thinking for balanced speed/quality in deobfuscation
+  for await (const chunk of streamContent(prompt, 'medium')) {
     fullResponse += chunk;
 
     // Stream thinking content

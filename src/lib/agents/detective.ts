@@ -1,3 +1,4 @@
+// Uses Gemini 3's 'high' thinking level for deep pattern analysis
 import { streamContent } from '../gemini';
 
 export interface DetectiveResult {
@@ -61,7 +62,8 @@ export async function* detectPatterns(code: string): AsyncGenerator<{ type: 'thi
   let thinkingContent = '';
   let thinkingComplete = false;
 
-  for await (const chunk of streamContent(prompt)) {
+  // Use 'high' thinking for deep pattern analysis
+  for await (const chunk of streamContent(prompt, 'high')) {
     fullResponse += chunk;
 
     // Stream thinking content
